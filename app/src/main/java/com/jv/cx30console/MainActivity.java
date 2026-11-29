@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -29,10 +30,13 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity implements LocationListener, NavListenerService.Listener {
 
@@ -41,29 +45,38 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private static final int MID = Color.parseColor("#0A2A66");
     private static final int SOFT = Color.parseColor("#9DB8E8");
     private static final int RED = Color.parseColor("#FF4D5E");
+    private static final Pattern DIST = Pattern.compile("([\\d][\\d.,]*)\\s*(mi|ft|km|m|yd)\\b", Pattern.CASE_INSENSITIVE);
 
-    private TextView speedTv, unitTv, distTv, streetTv, etaTv, statusTv, alertTv, clockTv;
+    private LinearLayout root, content, speedCol, turnBox, limitBox;
+    private TextView speedTv, unitTv, distTv, streetTv, etaTv, statusTv, alertTv, clockTv, limitTv;
     private ImageView arrowIv;
-    private LinearLayout content, speedCol, turnBox;
-    private Button unitsBtn;
+    private ProgressBar progress;
+    private Button unitsBtn, hudBtn, nightBtn;
 
     private SharedPreferences prefs;
-    private boolean mph;
-    private int alert;
+    private boolean mph, hud;
+    private int alert, nightMode; // nightMode: 0 auto, 1 on, 2 off
     private boolean alerted;
+    private int limitKmh = -1;
     private ToneGenerator tone;
     private LocationManager lm;
     private Location prev;
-    private long lastFix;
+    private long lastFix, lastNightCheck;
+    private double lastLat = Double.NaN, lastLon = Double.NaN;
+    private final SpeedLimitFetcher limits = new SpeedLimitFetcher();
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    // turn chime / progress state
+    private String maneuverKey = "";
+    private float startDist = -1, lastDist = -1;
+    private boolean chimedFar, chimedNear;
 
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
             clockTv.setText(android.text.format.DateFormat.getTimeFormat(MainActivity.this).format(new java.util.Date()));
-            if (lastFix > 0 && System.currentTimeMillis() - lastFix > 5000) {
-                speedTv.setText("--");
-            }
+            if (lastFix > 0 && System.currentTimeMillis() - lastFix > 5000) speedTv.setText("--");
+            if (System.currentTimeMillis() - lastNightCheck > 60000) applyNight();
             updateStatus();
             handler.postDelayed(this, 1000);
         }
@@ -76,6 +89,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         prefs = getSharedPreferences("cx30", MODE_PRIVATE);
         mph = prefs.getBoolean("mph", true);
         alert = prefs.getInt("alert", 70);
+        hud = prefs.getBoolean("hud", false);
+        nightMode = prefs.getInt("night", 0);
         try {
             tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90);
         } catch (Exception e) {
@@ -84,7 +99,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         buildUi();
         applyOrientation(getResources().getConfiguration().orientation);
+        applyHud();
+        applyNight();
     }
+
+    // ---------- UI helpers ----------
 
     private int dp(float v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
@@ -104,29 +123,32 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         b.setText(s);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(MID);
         bg.setStroke(dp(1), Color.parseColor("#2B56A8"));
         bg.setCornerRadius(dp(12));
         b.setBackground(bg);
         b.setOnClickListener(l);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-        lp.setMargins(dp(4), 0, dp(4), 0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        lp.setMargins(dp(4), dp(3), dp(4), dp(3));
         b.setLayoutParams(lp);
         return b;
     }
 
-    private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(DEEP);
-        root.setPadding(dp(16), dp(12), dp(16), dp(12));
+    private LinearLayout row() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        return r;
+    }
 
-        // Header
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+    private void buildUi() {
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(12), dp(16), dp(10));
+
+        LinearLayout header = row();
         TextView title = text("Mazda CX-30 JV Console", 20, Color.WHITE, true);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         clockTv = text("--:--", 18, SOFT, false);
@@ -134,23 +156,50 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         header.addView(clockTv);
         root.addView(header);
 
-        // Main content: speed + turn card
         content = new LinearLayout(this);
         content.setGravity(Gravity.CENTER);
         root.addView(content, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // Speed column with speed-limit sign
         speedCol = new LinearLayout(this);
-        speedCol.setOrientation(LinearLayout.VERTICAL);
+        speedCol.setOrientation(LinearLayout.HORIZONTAL);
         speedCol.setGravity(Gravity.CENTER);
-        speedTv = text("--", 130, Color.WHITE, true);
+
+        LinearLayout speedStack = new LinearLayout(this);
+        speedStack.setOrientation(LinearLayout.VERTICAL);
+        speedStack.setGravity(Gravity.CENTER);
+        speedTv = text("--", 120, Color.WHITE, true);
         speedTv.setGravity(Gravity.CENTER);
         speedTv.setIncludeFontPadding(false);
         unitTv = text(mph ? "mph" : "km/h", 22, SOFT, false);
         unitTv.setGravity(Gravity.CENTER);
-        speedCol.addView(speedTv);
-        speedCol.addView(unitTv);
+        speedStack.addView(speedTv);
+        speedStack.addView(unitTv);
+        speedCol.addView(speedStack);
+
+        limitBox = new LinearLayout(this);
+        limitBox.setOrientation(LinearLayout.VERTICAL);
+        limitBox.setGravity(Gravity.CENTER);
+        limitBox.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable sign = new GradientDrawable();
+        sign.setColor(Color.WHITE);
+        sign.setStroke(dp(3), Color.BLACK);
+        sign.setCornerRadius(dp(10));
+        limitBox.setBackground(sign);
+        TextView signLbl = text("SPEED\nLIMIT", 11, Color.BLACK, true);
+        signLbl.setGravity(Gravity.CENTER);
+        limitTv = text("--", 34, Color.BLACK, true);
+        limitTv.setGravity(Gravity.CENTER);
+        limitTv.setIncludeFontPadding(false);
+        limitBox.addView(signLbl);
+        limitBox.addView(limitTv);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(78), LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.setMargins(dp(14), 0, 0, 0);
+        speedCol.addView(limitBox, slp);
+        limitBox.setVisibility(View.GONE);
         content.addView(speedCol);
 
+        // Turn card
         turnBox = new LinearLayout(this);
         turnBox.setOrientation(LinearLayout.HORIZONTAL);
         turnBox.setGravity(Gravity.CENTER_VERTICAL);
@@ -169,39 +218,53 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         turnText.setPadding(dp(14), 0, 0, 0);
         distTv = text("No route", 40, Color.WHITE, true);
         streetTv = text("Start navigation in Google Maps", 19, Color.WHITE, false);
-        etaTv = text("", 15, Color.parseColor("#DDE8FF"), false);
         streetTv.setMaxLines(2);
+        etaTv = text("", 15, Color.parseColor("#DDE8FF"), false);
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(1000);
+        progress.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#0A3FB0")));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
+        plp.setMargins(0, dp(8), 0, 0);
         turnText.addView(distTv);
         turnText.addView(streetTv);
         turnText.addView(etaTv);
+        turnText.addView(progress, plp);
         turnBox.addView(turnText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         content.addView(turnBox);
 
-        // Controls
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.HORIZONTAL);
-        controls.setGravity(Gravity.CENTER_VERTICAL);
+        // Controls row 1: units and alert
+        LinearLayout r1 = row();
         unitsBtn = button(mph ? "Units: mph" : "Units: km/h", v -> toggleUnits());
         Button minus = button("Alert −5", v -> changeAlert(-5));
-        alertTv = text("", 16, Color.WHITE, true);
+        alertTv = text("", 14, Color.WHITE, true);
         alertTv.setGravity(Gravity.CENTER);
-        alertTv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f));
+        alertTv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         Button plus = button("Alert +5", v -> changeAlert(5));
+        r1.addView(unitsBtn);
+        r1.addView(minus);
+        r1.addView(alertTv);
+        r1.addView(plus);
+        root.addView(r1);
+
+        // Controls row 2: HUD, night, arrow access
+        LinearLayout r2 = row();
+        hudBtn = button("", v -> toggleHud());
+        nightBtn = button("", v -> cycleNight());
         Button access = button("Arrow access", v -> openNotificationAccess());
-        controls.addView(unitsBtn);
-        controls.addView(minus);
-        controls.addView(alertTv);
-        controls.addView(plus);
-        controls.addView(access);
-        root.addView(controls);
+        r2.addView(hudBtn);
+        r2.addView(nightBtn);
+        r2.addView(access);
+        root.addView(r2);
 
         statusTv = text("", 13, SOFT, false);
         statusTv.setGravity(Gravity.CENTER);
-        statusTv.setPadding(0, dp(6), 0, 0);
+        statusTv.setPadding(0, dp(4), 0, 0);
         root.addView(statusTv);
 
         setContentView(root);
         updateAlertLabel();
+        updateModeLabels();
         showNav(null);
     }
 
@@ -210,8 +273,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         content.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         LinearLayout.LayoutParams sp, tp;
         if (land) {
-            sp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f);
-            tp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f);
+            sp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+            tp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f);
             tp.setMargins(dp(12), 0, 0, 0);
         } else {
             sp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -265,7 +328,55 @@ public class MainActivity extends Activity implements LocationListener, NavListe
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
     }
 
-    // ---------- GPS speed ----------
+    private void beep(int toneType, int ms) {
+        if (tone != null) {
+            try {
+                tone.startTone(toneType, ms);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    // ---------- HUD and night mode ----------
+
+    private void toggleHud() {
+        hud = !hud;
+        prefs.edit().putBoolean("hud", hud).apply();
+        applyHud();
+        if (hud) Toast.makeText(this, "HUD mode: lay the phone flat under the windshield", Toast.LENGTH_LONG).show();
+    }
+
+    private void applyHud() {
+        root.setScaleX(hud ? -1f : 1f);
+        root.setBackgroundColor(hud ? Color.BLACK : DEEP);
+        updateModeLabels();
+    }
+
+    private void cycleNight() {
+        nightMode = (nightMode + 1) % 3;
+        prefs.edit().putInt("night", nightMode).apply();
+        applyNight();
+    }
+
+    private void applyNight() {
+        lastNightCheck = System.currentTimeMillis();
+        boolean night;
+        if (nightMode == 1) night = true;
+        else if (nightMode == 2) night = false;
+        else night = Double.isNaN(lastLat) ? SunTimes.isNightByClock() : SunTimes.isNight(lastLat, lastLon);
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = night ? 0.15f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        getWindow().setAttributes(lp);
+        root.setAlpha(night ? 0.85f : 1f);
+        updateModeLabels();
+    }
+
+    private void updateModeLabels() {
+        if (hudBtn != null) hudBtn.setText(hud ? "HUD: on" : "HUD: off");
+        if (nightBtn != null) nightBtn.setText(nightMode == 0 ? "Night: auto" : nightMode == 1 ? "Night: on" : "Night: off");
+    }
+
+    // ---------- GPS speed and speed limit ----------
 
     private boolean hasLocation() {
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
@@ -302,19 +413,54 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         }
         prev = l;
         lastFix = System.currentTimeMillis();
+        boolean firstFix = Double.isNaN(lastLat);
+        lastLat = l.getLatitude();
+        lastLon = l.getLongitude();
+        if (firstFix) applyNight();
+
+        limits.maybeFetch(lastLat, lastLon, limits.distanceFromLast(lastLat, lastLon), kmh -> {
+            limitKmh = kmh;
+            updateLimitUi();
+        });
+
         int v = Math.round(mph ? ms * 2.23694f : ms * 3.6f);
         if (v < 1) v = 0;
         speedTv.setText(String.valueOf(v));
-        if (v >= alert) {
+        int threshold = effectiveAlert();
+        if (v >= threshold) {
             speedTv.setTextColor(RED);
             if (!alerted) {
                 alerted = true;
-                if (tone != null) tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 400);
+                beep(ToneGenerator.TONE_CDMA_HIGH_L, 350);
             }
         } else {
             speedTv.setTextColor(Color.WHITE);
-            if (v < alert - 2) alerted = false;
+            if (v < threshold - 2) alerted = false;
         }
+    }
+
+    private int limitInUnits() {
+        if (limitKmh <= 0) return -1;
+        return mph ? Math.round(limitKmh / 1.60934f) : limitKmh;
+    }
+
+    /** Alert at the road's limit + 5 mph (8 km/h) when known, else at the fixed alert speed. */
+    private int effectiveAlert() {
+        int lim = limitInUnits();
+        if (lim > 0) return lim + (mph ? 5 : 8);
+        return alert;
+    }
+
+    private void updateLimitUi() {
+        int lim = limitInUnits();
+        if (lim > 0) {
+            int rounded = mph ? Math.round(lim / 5f) * 5 : lim;
+            limitTv.setText(String.valueOf(rounded));
+            limitBox.setVisibility(View.VISIBLE);
+        } else {
+            limitBox.setVisibility(View.GONE);
+        }
+        updateAlertLabel();
     }
 
     @Override
@@ -338,7 +484,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         int converted = mph ? Math.round(alert / 1.609f) : Math.round(alert * 1.609f);
         alert = Math.round(converted / 5f) * 5;
         prefs.edit().putInt("alert", alert).apply();
-        updateAlertLabel();
+        updateLimitUi();
     }
 
     private void changeAlert(int d) {
@@ -349,7 +495,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     }
 
     private void updateAlertLabel() {
-        alertTv.setText("Alert\n" + alert);
+        if (limitInUnits() > 0) alertTv.setText("Alert: limit +" + (mph ? 5 : 8) + "\n(else " + alert + ")");
+        else alertTv.setText("Alert at\n" + alert);
     }
 
     // ---------- Turn arrows from Google Maps ----------
@@ -371,12 +518,32 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private void updateStatus() {
         String gps = !hasLocation() ? "Location off" : (lastFix == 0 ? "GPS searching…" : "GPS ok");
         String nav = hasNotificationAccess() ? "Arrow access on" : "Arrow access off: tap Arrow access";
-        statusTv.setText(gps + "  ·  " + nav);
+        String lim = limitKmh > 0 ? "Speed limit found" : "No speed limit data here";
+        statusTv.setText(gps + "  ·  " + nav + "  ·  " + lim);
     }
 
     @Override
     public void onNav(NavListenerService.NavInfo info) {
         showNav(info);
+    }
+
+    /** Distance in meters parsed from text like "0.3 mi", "500 ft", "1,000 ft", "200 m"; -1 if none. */
+    static float parseMeters(String s) {
+        if (s == null) return -1;
+        Matcher m = DIST.matcher(s);
+        if (!m.find()) return -1;
+        try {
+            float v = Float.parseFloat(m.group(1).replace(",", ""));
+            switch (m.group(2).toLowerCase(Locale.US)) {
+                case "mi": return v * 1609.34f;
+                case "ft": return v * 0.3048f;
+                case "yd": return v * 0.9144f;
+                case "km": return v * 1000f;
+                default: return v;
+            }
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     private void showNav(NavListenerService.NavInfo info) {
@@ -386,17 +553,40 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             distTv.setText("No route");
             streetTv.setText("Start navigation in Google Maps");
             etaTv.setText("");
+            progress.setProgress(0);
+            maneuverKey = "";
+            startDist = lastDist = -1;
             return;
         }
         arrowIv.setAlpha(1f);
-        if (info.icon != null) {
-            arrowIv.setImageBitmap(info.icon);
-        } else {
-            arrowIv.setImageBitmap(drawArrow(guessAngle(info.title + " " + info.text)));
-        }
+        if (info.icon != null) arrowIv.setImageBitmap(info.icon);
+        else arrowIv.setImageBitmap(drawArrow(guessAngle(info.title + " " + info.text)));
         distTv.setText(info.title.isEmpty() ? "Navigating" : info.title);
         streetTv.setText(info.text);
         etaTv.setText(info.sub);
+
+        float d = parseMeters(info.title);
+        if (d < 0) d = parseMeters(info.text);
+        if (d < 0) return;
+
+        boolean newManeuver = !info.text.equals(maneuverKey) || (lastDist >= 0 && d > lastDist * 1.3f + 30);
+        if (newManeuver) {
+            maneuverKey = info.text;
+            startDist = d;
+            chimedFar = false;
+            chimedNear = false;
+        }
+        lastDist = d;
+        if (startDist > 0) progress.setProgress(Math.round(Math.max(0f, Math.min(1f, 1f - d / startDist)) * 1000));
+
+        if (!chimedFar && d <= 402 && startDist > 480) { // about 1/4 mile out
+            chimedFar = true;
+            beep(ToneGenerator.TONE_PROP_ACK, 300);
+        }
+        if (!chimedNear && d <= 60) { // right before the turn
+            chimedNear = true;
+            beep(ToneGenerator.TONE_PROP_BEEP2, 400);
+        }
     }
 
     private static int guessAngle(String s) {
