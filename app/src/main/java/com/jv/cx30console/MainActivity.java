@@ -17,8 +17,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import android.speech.tts.TextToSpeech;
+import android.widget.FrameLayout;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -46,6 +49,25 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private static final int SOFT = Color.parseColor("#9DB8E8");
     private static final int RED = Color.parseColor("#FF4D5E");
     private static final Pattern DIST = Pattern.compile("([\\d][\\d.,]*)\\s*(mi|ft|km|m|yd)\\b", Pattern.CASE_INSENSITIVE);
+
+    // Easy-read direction colors: left = blue, right = orange, straight = teal
+    private static final int LEFT_BG = Color.parseColor("#2563EB");
+    private static final int RIGHT_BG = Color.parseColor("#FF8A3D");
+    private static final int STRAIGHT_BG = Color.parseColor("#2DD4BF");
+    private static final int DARK_INK = Color.parseColor("#1A0B02");
+    private static final int SOFT_WHITE = Color.parseColor("#F2F5F9");
+
+    private FrameLayout frame;
+    private View leftGlow, rightGlow;
+    private LinearLayout barsBox;
+    private final View[] bars = new View[3];
+    private GradientDrawable turnBg;
+    private Typeface fontRegular = Typeface.DEFAULT, fontBold = Typeface.DEFAULT_BOLD;
+    private boolean easyRead, voiceOn;
+    private Button easyBtn, voiceBtn;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private int turnDir; // -1 left, 0 straight, 1 right
 
     private LinearLayout root, content, speedCol, turnBox, limitBox;
     private TextView speedTv, unitTv, distTv, streetTv, etaTv, statusTv, alertTv, clockTv, limitTv;
@@ -91,6 +113,23 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         alert = prefs.getInt("alert", 70);
         hud = prefs.getBoolean("hud", false);
         nightMode = prefs.getInt("night", 0);
+        easyRead = prefs.getBoolean("easy", true);
+        voiceOn = prefs.getBoolean("voice", true);
+        loadFonts();
+        try {
+            tts = new TextToSpeech(this, status -> {
+                if (status == TextToSpeech.SUCCESS && tts != null) {
+                    tts.setLanguage(Locale.US);
+                    tts.setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build());
+                    ttsReady = true;
+                }
+            });
+        } catch (Exception e) {
+            tts = null;
+        }
         try {
             tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90);
         } catch (Exception e) {
@@ -109,13 +148,47 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
     }
 
+    /** Lexend (a font designed for easier reading) is bundled at build time; falls back to the system font. */
+    private void loadFonts() {
+        try {
+            Typeface r = new Typeface.Builder(getAssets(), "fonts/Lexend.ttf").setFontVariationSettings("'wght' 450").build();
+            Typeface b = new Typeface.Builder(getAssets(), "fonts/Lexend.ttf").setFontVariationSettings("'wght' 650").build();
+            if (r != null && b != null) {
+                fontRegular = r;
+                fontBold = b;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void styleText(TextView t, boolean bold) {
+        if (easyRead) {
+            t.setTypeface(bold ? fontBold : fontRegular);
+            t.setLetterSpacing(0.04f);
+        } else {
+            t.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            t.setLetterSpacing(0f);
+        }
+    }
+
     private TextView text(String s, float sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTag(bold ? "bold" : "regular");
+        styleText(t, bold);
         return t;
+    }
+
+    /** Re-applies the font to every text on screen after Easy read is switched. */
+    private void restyleAll(View v) {
+        if (v instanceof TextView) {
+            styleText((TextView) v, "bold".equals(v.getTag()));
+        } else if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) restyleAll(g.getChildAt(i));
+        }
     }
 
     private Button button(String s, View.OnClickListener l) {
@@ -124,6 +197,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setTag("bold");
+        styleText(b, true);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(MID);
         bg.setStroke(dp(1), Color.parseColor("#2B56A8"));
@@ -208,10 +283,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         tb.setColor(BLUE);
         tb.setCornerRadius(dp(20));
         turnBox.setBackground(tb);
+        turnBg = tb;
 
         arrowIv = new ImageView(this);
         arrowIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        turnBox.addView(arrowIv, new LinearLayout.LayoutParams(dp(110), dp(110)));
+        turnBox.addView(arrowIv, new LinearLayout.LayoutParams(dp(140), dp(140)));
 
         LinearLayout turnText = new LinearLayout(this);
         turnText.setOrientation(LinearLayout.VERTICAL);
@@ -227,6 +303,21 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
         plp.setMargins(0, dp(8), 0, 0);
         turnText.addView(distTv);
+        barsBox = new LinearLayout(this);
+        barsBox.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < 3; i++) {
+            View bar = new View(this);
+            GradientDrawable bd = new GradientDrawable();
+            bd.setColor(Color.WHITE);
+            bd.setCornerRadius(dp(4));
+            bar.setBackground(bd);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(34), dp(12));
+            blp.setMargins(0, dp(6), dp(8), dp(4));
+            barsBox.addView(bar, blp);
+            bars[i] = bar;
+        }
+        barsBox.setVisibility(View.GONE);
+        turnText.addView(barsBox);
         turnText.addView(streetTv);
         turnText.addView(etaTv);
         turnText.addView(progress, plp);
@@ -251,7 +342,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         LinearLayout r2 = row();
         hudBtn = button("", v -> toggleHud());
         nightBtn = button("", v -> cycleNight());
-        Button access = button("Arrow access", v -> openNotificationAccess());
+        Button access = button("Arrows", v -> openNotificationAccess());
+        easyBtn = button("", v -> toggleEasy());
+        voiceBtn = button("", v -> toggleVoice());
+        r2.addView(easyBtn);
+        r2.addView(voiceBtn);
         r2.addView(hudBtn);
         r2.addView(nightBtn);
         r2.addView(access);
@@ -262,7 +357,15 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         statusTv.setPadding(0, dp(4), 0, 0);
         root.addView(statusTv);
 
-        setContentView(root);
+        frame = new FrameLayout(this);
+        frame.addView(root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        leftGlow = new View(this);
+        rightGlow = new View(this);
+        frame.addView(leftGlow, new FrameLayout.LayoutParams(dp(26), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START));
+        frame.addView(rightGlow, new FrameLayout.LayoutParams(dp(26), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END));
+        leftGlow.setVisibility(View.GONE);
+        rightGlow.setVisibility(View.GONE);
+        setContentView(frame);
         updateAlertLabel();
         updateModeLabels();
         showNav(null);
@@ -315,6 +418,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     protected void onDestroy() {
         super.onDestroy();
         if (tone != null) tone.release();
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -347,8 +454,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     }
 
     private void applyHud() {
-        root.setScaleX(hud ? -1f : 1f);
-        root.setBackgroundColor(hud ? Color.BLACK : DEEP);
+        frame.setScaleX(hud ? -1f : 1f);
+        frame.setBackgroundColor(hud ? Color.BLACK : DEEP);
         updateModeLabels();
     }
 
@@ -374,6 +481,124 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private void updateModeLabels() {
         if (hudBtn != null) hudBtn.setText(hud ? "HUD: on" : "HUD: off");
         if (nightBtn != null) nightBtn.setText(nightMode == 0 ? "Night: auto" : nightMode == 1 ? "Night: on" : "Night: off");
+        if (easyBtn != null) easyBtn.setText(easyRead ? "Easy: on" : "Easy: off");
+        if (voiceBtn != null) voiceBtn.setText(voiceOn ? "Voice: on" : "Voice: off");
+    }
+
+    private void toggleEasy() {
+        easyRead = !easyRead;
+        prefs.edit().putBoolean("easy", easyRead).apply();
+        restyleAll(frame);
+        updateModeLabels();
+        showNav(lastInfo);
+    }
+
+    private void toggleVoice() {
+        voiceOn = !voiceOn;
+        prefs.edit().putBoolean("voice", voiceOn).apply();
+        updateModeLabels();
+        if (voiceOn) say("Voice directions on");
+        else if (tts != null) tts.stop();
+    }
+
+    private void say(String s) {
+        if (!voiceOn || !ttsReady || tts == null) return;
+        try {
+            tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "cx30-turn");
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Two quick tones: low for left, high for right, middle for straight. */
+    private void directionTone(int dir, boolean twice) {
+        final int t = dir < 0 ? ToneGenerator.TONE_CDMA_LOW_L : dir > 0 ? ToneGenerator.TONE_CDMA_HIGH_L : ToneGenerator.TONE_CDMA_MED_L;
+        beep(t, 250);
+        if (twice) handler.postDelayed(() -> beep(t, 250), 400);
+    }
+
+    /** Works out the turn side from Google's words, or from the shape of its arrow picture. */
+    private static int directionOf(NavListenerService.NavInfo info) {
+        int a = guessAngle(info.title + " " + info.text);
+        if (a < 0 && a > -180) return -1;
+        if (a > 0 && a < 180) return 1;
+        if (a == 180) return 0;
+        if (info.icon != null) {
+            try {
+                Bitmap b = info.icon;
+                int w = b.getWidth(), h = b.getHeight();
+                int step = Math.max(1, Math.min(w, h) / 48);
+                double sumX = 0, sum = 0;
+                for (int y = 0; y < h / 2; y += step) {      // arrow head lives in the top half
+                    for (int x = 0; x < w; x += step) {
+                        int alpha = Color.alpha(b.getPixel(x, y));
+                        if (alpha > 128) {
+                            sumX += x;
+                            sum++;
+                        }
+                    }
+                }
+                if (sum > 0) {
+                    double cx = sumX / sum / w;
+                    if (cx > 0.58) return 1;
+                    if (cx < 0.42) return -1;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return 0;
+    }
+
+    private String dirWords(int dir) {
+        return dir < 0 ? "left" : dir > 0 ? "right" : "straight";
+    }
+
+    private void paintTurnCard(int dir) {
+        int bg, ink;
+        if (!easyRead) {
+            bg = BLUE;
+            ink = Color.WHITE;
+        } else if (dir < 0) {
+            bg = LEFT_BG;
+            ink = Color.WHITE;
+        } else if (dir > 0) {
+            bg = RIGHT_BG;
+            ink = DARK_INK;
+        } else {
+            bg = STRAIGHT_BG;
+            ink = DARK_INK;
+        }
+        turnBg.setColor(bg);
+        distTv.setTextColor(ink);
+        streetTv.setTextColor(ink);
+        etaTv.setTextColor(ink);
+        progress.setProgressTintList(ColorStateList.valueOf(ink));
+        for (View bar : bars) ((GradientDrawable) bar.getBackground()).setColor(ink);
+        arrowIv.setColorFilter(ink == DARK_INK ? DARK_INK : Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN);
+    }
+
+    private void setGlow(int dir, float strength) {
+        leftGlow.setVisibility(View.GONE);
+        rightGlow.setVisibility(View.GONE);
+        if (!easyRead || dir == 0 || strength <= 0) return;
+        View g = dir < 0 ? leftGlow : rightGlow;
+        int c = dir < 0 ? LEFT_BG : RIGHT_BG;
+        GradientDrawable gd = new GradientDrawable(
+                dir < 0 ? GradientDrawable.Orientation.LEFT_RIGHT : GradientDrawable.Orientation.RIGHT_LEFT,
+                new int[]{c, Color.TRANSPARENT});
+        g.setBackground(gd);
+        g.setAlpha(strength);
+        g.setVisibility(View.VISIBLE);
+    }
+
+    /** 3 bars far out, 2 within 1/4 mile, 1 within 500 ft, none at the turn. */
+    private void setBars(float d) {
+        if (!easyRead || d < 0) {
+            barsBox.setVisibility(View.GONE);
+            return;
+        }
+        barsBox.setVisibility(View.VISIBLE);
+        int n = d > 402 ? 3 : d > 152 ? 2 : d > 60 ? 1 : 0;
+        for (int i = 0; i < 3; i++) bars[i].setAlpha(i < n ? 1f : 0.2f);
     }
 
     // ---------- GPS speed and speed limit ----------
@@ -431,7 +656,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             speedTv.setTextColor(RED);
             if (!alerted) {
                 alerted = true;
-                beep(ToneGenerator.TONE_CDMA_HIGH_L, 350);
+                beep(ToneGenerator.TONE_PROP_NACK, 400);
             }
         } else {
             speedTv.setTextColor(Color.WHITE);
@@ -546,7 +771,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         }
     }
 
+    private NavListenerService.NavInfo lastInfo;
+
     private void showNav(NavListenerService.NavInfo info) {
+        lastInfo = info;
         if (info == null) {
             arrowIv.setImageBitmap(drawArrow(0));
             arrowIv.setAlpha(0.35f);
@@ -556,6 +784,13 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             progress.setProgress(0);
             maneuverKey = "";
             startDist = lastDist = -1;
+            turnDir = 0;
+            boolean saved = easyRead;
+            easyRead = false;          // plain blue card while no route
+            paintTurnCard(0);
+            easyRead = saved;
+            setGlow(0, 0);
+            setBars(-1);
             return;
         }
         arrowIv.setAlpha(1f);
@@ -567,26 +802,49 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
         float d = parseMeters(info.title);
         if (d < 0) d = parseMeters(info.text);
-        if (d < 0) return;
 
-        boolean newManeuver = !info.text.equals(maneuverKey) || (lastDist >= 0 && d > lastDist * 1.3f + 30);
+        boolean newManeuver = !info.text.equals(maneuverKey) || (d >= 0 && lastDist >= 0 && d > lastDist * 1.3f + 30);
         if (newManeuver) {
             maneuverKey = info.text;
             startDist = d;
             chimedFar = false;
             chimedNear = false;
+            turnDir = directionOf(info);
+        }
+        paintTurnCard(turnDir);
+        if (d < 0) {
+            setBars(-1);
+            setGlow(0, 0);
+            return;
         }
         lastDist = d;
         if (startDist > 0) progress.setProgress(Math.round(Math.max(0f, Math.min(1f, 1f - d / startDist)) * 1000));
+        setBars(d);
+        setGlow(turnDir, d <= 60 ? 1f : d <= 402 ? 0.6f : 0f);
 
+        String street = info.text.isEmpty() ? "" : ", " + info.text;
         if (!chimedFar && d <= 402 && startDist > 480) { // about 1/4 mile out
             chimedFar = true;
-            beep(ToneGenerator.TONE_PROP_ACK, 300);
+            if (easyRead) {
+                directionTone(turnDir, false);
+                say(turnDir == 0 ? "Keep straight" + street : capital(dirWords(turnDir)) + " turn ahead" + street);
+            } else {
+                beep(ToneGenerator.TONE_PROP_ACK, 300);
+            }
         }
         if (!chimedNear && d <= 60) { // right before the turn
             chimedNear = true;
-            beep(ToneGenerator.TONE_PROP_BEEP2, 400);
+            if (easyRead) {
+                directionTone(turnDir, true);
+                say(turnDir == 0 ? "Keep straight" : "Turn " + dirWords(turnDir) + " now");
+            } else {
+                beep(ToneGenerator.TONE_PROP_BEEP2, 400);
+            }
         }
+    }
+
+    private static String capital(String s) {
+        return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 
     private static int guessAngle(String s) {

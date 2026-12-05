@@ -23,8 +23,28 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Add Lexend font (easy-reading font, SIL Open Font License)
+        run: |
+          mkdir -p app/src/main/assets/fonts
+          curl -fsSL -o app/src/main/assets/fonts/Lexend.ttf "https://github.com/google/fonts/raw/main/ofl/lexend/Lexend%5Bwght%5D.ttf" || echo "Font download failed, app will use the system font"
+          curl -fsSL -o app/src/main/assets/fonts/Lexend-OFL.txt "https://github.com/google/fonts/raw/main/ofl/lexend/OFL.txt" || true
+
       - name: Build APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Save build log on failure
+        if: failure()
+        run: |
+          mkdir -p /tmp/log
+          cp build.log /tmp/log/ 2>/dev/null || echo "no log" > /tmp/log/build.log
+          cd /tmp/log
+          git init -q
+          git checkout -q -b ci-log
+          git add .
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Build log for run ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ci-log
 
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk CX30-JV-Console.apk
