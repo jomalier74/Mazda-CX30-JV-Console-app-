@@ -80,6 +80,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private int alert, nightMode; // nightMode: 0 auto, 1 on, 2 off
     private boolean alerted;
     private int limitKmh = -1;
+    private int roadLanes = -1;
+    private String[] roadMarks = new String[0];
+    private LinearLayout laneBar, laneTiles;
+    private TextView laneCountTv, laneHintTv;
     private ToneGenerator tone;
     private LocationManager lm;
     private Location prev;
@@ -230,6 +234,27 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         header.addView(title);
         header.addView(clockTv);
         root.addView(header);
+
+        // Lane bar: lanes on the road ahead, lanes to use lit up
+        laneBar = row();
+        laneBar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable lb = new GradientDrawable();
+        lb.setColor(Color.parseColor("#0A1530"));
+        lb.setCornerRadius(dp(14));
+        laneBar.setBackground(lb);
+        laneCountTv = text("", 14, SOFT, false);
+        laneCountTv.setMinWidth(dp(64));
+        laneTiles = row();
+        laneHintTv = text("", 15, Color.WHITE, true);
+        laneHintTv.setGravity(Gravity.END);
+        laneHintTv.setMinWidth(dp(84));
+        laneBar.addView(laneCountTv);
+        laneBar.addView(laneTiles, new LinearLayout.LayoutParams(0, dp(46), 1f));
+        laneBar.addView(laneHintTv);
+        LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lbp.setMargins(0, dp(8), 0, dp(4));
+        root.addView(laneBar, lbp);
+        laneBar.setVisibility(View.GONE);
 
         content = new LinearLayout(this);
         content.setGravity(Gravity.CENTER);
@@ -643,9 +668,13 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         lastLon = l.getLongitude();
         if (firstFix) applyNight();
 
-        limits.maybeFetch(lastLat, lastLon, limits.distanceFromLast(lastLat, lastLon), kmh -> {
-            limitKmh = kmh;
+        double heading = l.hasBearing() && l.getSpeed() > 2 ? l.getBearing() : Double.NaN;
+        limits.maybeFetch(lastLat, lastLon, heading, road -> {
+            limitKmh = road.limitKmh;
+            roadLanes = road.lanes;
+            roadMarks = road.marks;
             updateLimitUi();
+            updateLaneBar();
         });
 
         int v = Math.round(mph ? ms * 2.23694f : ms * 3.6f);
@@ -743,7 +772,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private void updateStatus() {
         String gps = !hasLocation() ? "Location off" : (lastFix == 0 ? "GPS searching…" : "GPS ok");
         String nav = hasNotificationAccess() ? "Arrow access on" : "Arrow access off: tap Arrow access";
-        String lim = limitKmh > 0 ? "Speed limit found" : "No speed limit data here";
+        String lim = (limitKmh > 0 ? "Limit found" : "No limit data") + " · " + (roadLanes > 0 ? roadLanes + " lanes" : "No lane data");
         statusTv.setText(gps + "  ·  " + nav + "  ·  " + lim);
     }
 
@@ -771,6 +800,41 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         }
     }
 
+    /** Draws one tile per lane; lanes for the next turn get the turn color. */
+    private void updateLaneBar() {
+        if (laneBar == null) return;
+        if (roadLanes <= 0) {
+            laneBar.setVisibility(View.GONE);
+            return;
+        }
+        laneBar.setVisibility(View.VISIBLE);
+        laneCountTv.setText(roadLanes == 1 ? "1 lane" : roadLanes + " lanes");
+        boolean navigating = lastInfo != null && lastDist >= 0 && lastDist < 1600;
+        int dir = navigating ? turnDir : 0;
+        boolean[] use = LaneLogic.recommend(roadMarks, dir);
+        laneTiles.removeAllViews();
+        int lit = dir < 0 ? LEFT_BG : dir > 0 ? RIGHT_BG : STRAIGHT_BG;
+        int litInk = dir < 0 ? Color.WHITE : DARK_INK;
+        for (int i = 0; i < roadMarks.length; i++) {
+            ImageView tile = new ImageView(this);
+            tile.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            tile.setPadding(dp(8), dp(6), dp(8), dp(6));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(10));
+            boolean on = i < use.length && use[i];
+            bg.setColor(on ? lit : Color.parseColor("#1A1F29"));
+            if (on) bg.setStroke(dp(2), Color.WHITE);
+            tile.setBackground(bg);
+            tile.setImageBitmap(drawArrow(LaneLogic.laneAngle(roadMarks[i], dir)));
+            tile.setColorFilter(on ? litInk : Color.parseColor("#6B7686"), android.graphics.PorterDuff.Mode.SRC_IN);
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+            tp.setMargins(dp(4), 0, dp(4), 0);
+            laneTiles.addView(tile, tp);
+        }
+        laneHintTv.setText(dir < 0 ? "Use left" : dir > 0 ? "Use right" : "");
+        laneHintTv.setTextColor(dir < 0 ? Color.parseColor("#93B4FF") : dir > 0 ? RIGHT_BG : Color.WHITE);
+    }
+
     private NavListenerService.NavInfo lastInfo;
 
     private void showNav(NavListenerService.NavInfo info) {
@@ -791,6 +855,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             easyRead = saved;
             setGlow(0, 0);
             setBars(-1);
+            updateLaneBar();
             return;
         }
         arrowIv.setAlpha(1f);
@@ -812,6 +877,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             turnDir = directionOf(info);
         }
         paintTurnCard(turnDir);
+        updateLaneBar();
         if (d < 0) {
             setBars(-1);
             setGlow(0, 0);
