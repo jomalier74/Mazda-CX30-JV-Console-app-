@@ -105,6 +105,12 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private Marker carMarker;
     private float lastBearing;
     private GestureDetector swipe;
+    // Split screen: two pages at once (stacked upright, side by side sideways)
+    private boolean split;
+    private int paneAPage = 1, paneBPage = 2, activePane;
+    private LinearLayout paneHost;
+    private FrameLayout paneA, paneB;
+    private Button splitBtn;
     private int page;
     private TextView modeChip;
     private DialView speedDial, rpmDial;
@@ -162,7 +168,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         public void run() {
             clockTv.setText(android.text.format.DateFormat.getTimeFormat(MainActivity.this).format(new java.util.Date()));
             showSpeed();
-            if (page == 4) onMedia();
+            if (isShown(4)) onMedia();
             if (System.currentTimeMillis() - lastNightCheck > 60000) applyNight();
             updateStatus();
             handler.postDelayed(this, 1000);
@@ -180,6 +186,9 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         nightMode = prefs.getInt("night", 0);
         style = prefs.getInt("style", prefs.getBoolean("easy", true) ? 2 : 0);
         headingUp = prefs.getBoolean("headingUp", true);
+        split = prefs.getBoolean("split", false);
+        paneAPage = prefs.getInt("paneA", 1);
+        paneBPage = prefs.getInt("paneB", 2);
         mapType = prefs.getInt("mapType", 1);
         easyRead = style == 2;
         try {
@@ -330,6 +339,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         header.addView(title);
         header.addView(modeChip);
         header.addView(clockTv);
+        splitBtn = button(split ? "Split: on" : "Split", v -> toggleSplit());
+        splitBtn.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
+        splitBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        header.addView(splitBtn);
         Button gear = button("Settings", v -> showPage(5));
         gear.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
         gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -358,8 +371,13 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         root.addView(laneBar, lbp);
         laneBar.setVisibility(View.GONE);
 
-        pages = new FrameLayout(this);
-        root.addView(pages, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        paneHost = new LinearLayout(this);
+        paneA = new FrameLayout(this);
+        paneB = new FrameLayout(this);
+        paneHost.addView(paneA, new LinearLayout.LayoutParams(0, 0, 1f));
+        paneHost.addView(paneB, new LinearLayout.LayoutParams(0, 0, 1f));
+        root.addView(paneHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        pages = paneA;
         content = new LinearLayout(this);
         content.setGravity(Gravity.CENTER);
         pages.addView(content, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -557,7 +575,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         updateAlertLabel();
         updateModeLabels();
         showNav(null);
-        showPage(page);
+        showPage(split ? (activePane == 0 ? paneAPage : paneBPage) : page);
         onCarData();
         onMedia();
     }
@@ -577,23 +595,99 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     }
 
     private void showPage(int i) {
-        page = i;
-        prefs.edit().putInt("page", i).apply();
-        for (int k = 0; k < 6; k++) {
-            if (pageViews[k] != null) pageViews[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
-            Button b = k < 5 ? tabs[k] : null;
-            if (b == null) continue;
-            GradientDrawable g = new GradientDrawable();
-            g.setCornerRadius(dp(999));
-            g.setColor(k == i ? cAccent : Color.TRANSPARENT);
-            b.setBackground(g);
-            b.setTextColor(k == i ? (night ? Color.parseColor("#0B1730") : Color.WHITE) : cMuted);
+        if (split && i != 5) {
+            if (activePane == 0) {
+                if (i == paneBPage) paneBPage = paneAPage;
+                paneAPage = i;
+            } else {
+                if (i == paneAPage) paneAPage = paneBPage;
+                paneBPage = i;
+            }
+            prefs.edit().putInt("paneA", paneAPage).putInt("paneB", paneBPage).apply();
         }
-        if (i == 1 || i == 2) updateRoad();
-        if (i == 4) {
+        page = split ? (activePane == 0 ? paneAPage : paneBPage) : i;
+        if (split && i == 5) page = 5;
+        if (!split) prefs.edit().putInt("page", i).apply();
+        arrangePanes();
+        if (isShown(1) || isShown(2)) updateRoad();
+        if (isShown(4)) {
             media.refresh();
             onMedia();
         }
+    }
+
+    /** True when that page is on screen (in either half when split). */
+    private boolean isShown(int k) {
+        if (!split || page == 5) return page == k;
+        return k == paneAPage || k == paneBPage;
+    }
+
+    private void toggleSplit() {
+        split = !split;
+        prefs.edit().putBoolean("split", split).apply();
+        if (split) {
+            if (page >= 0 && page <= 4) paneAPage = page;
+            if (paneBPage == paneAPage) paneBPage = paneAPage == 2 ? 1 : 2;
+            activePane = 1;
+            Toast.makeText(this, "Split screen: tap a half, then pick a tab for it", Toast.LENGTH_LONG).show();
+        }
+        if (splitBtn != null) splitBtn.setText(split ? "Split: on" : "Split");
+        showPage(split ? paneBPage : page);
+    }
+
+    /** Puts each page into the right half and shows/hides the halves. */
+    private void arrangePanes() {
+        if (paneHost == null) return;
+        boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean twoUp = split && page != 5;
+        paneHost.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams la = land
+                ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        LinearLayout.LayoutParams lb = land
+                ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        if (twoUp) {
+            if (land) la.setMargins(0, 0, dp(5), 0); else la.setMargins(0, 0, 0, dp(5));
+            if (land) lb.setMargins(dp(5), 0, 0, 0); else lb.setMargins(0, dp(5), 0, 0);
+        }
+        paneA.setLayoutParams(la);
+        paneB.setLayoutParams(lb);
+        paneB.setVisibility(twoUp ? View.VISIBLE : View.GONE);
+        int showA = twoUp ? paneAPage : page;
+        for (int k = 0; k < 6; k++) {
+            View v = pageViews[k];
+            if (v == null) continue;
+            boolean inB = twoUp && k == paneBPage;
+            FrameLayout target = inB ? paneB : paneA;
+            if (v.getParent() != target) {
+                if (v.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) v.getParent()).removeView(v);
+                target.addView(v, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            }
+            v.setVisibility(inB || k == showA ? View.VISIBLE : View.GONE);
+        }
+        // outline the half the tabs control
+        paneA.setForeground(twoUp && activePane == 0 ? outline() : null);
+        paneB.setForeground(twoUp && activePane == 1 ? outline() : null);
+        if (roadMini != null) roadMini.setVisibility(land && !twoUp ? View.VISIBLE : View.GONE);
+        int hi = twoUp ? (activePane == 0 ? paneAPage : paneBPage) : page;
+        for (int k = 0; k < 5; k++) {
+            Button b = tabs[k];
+            if (b == null) continue;
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(dp(999));
+            g.setColor(k == hi ? cAccent : Color.TRANSPARENT);
+            b.setBackground(g);
+            b.setTextColor(k == hi ? (night ? Color.parseColor("#0B1730") : Color.WHITE) : cMuted);
+        }
+    }
+
+    private GradientDrawable outline() {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.TRANSPARENT);
+        g.setStroke(dp(3), cAccent);
+        g.setCornerRadius(dp(18));
+        return g;
     }
 
     // ---------- Car page ----------
@@ -1039,6 +1133,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         FrameLayout mf = new FrameLayout(this);
         try {
             mapView = new MapView(this);
+            mapView.setDestroyMode(false);
             applyMapType();
             mapView.setMultiTouchControls(true);
             mapView.getZoomController().setVisibility(CustomZoomButtonsController.Visibility.NEVER);
@@ -1284,14 +1379,27 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         }
         if (l.hasBearing() && l.getSpeed() > 2) lastBearing = l.getBearing();
         applyMapView();
-        if (page == 2) mapView.getController().animateTo(gp);
+        if (isShown(2)) mapView.getController().animateTo(gp);
         else mapView.getController().setCenter(gp);
         mapView.invalidate();
     }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (swipe != null && page != 2) swipe.onTouchEvent(ev);
+        if (split && ev.getActionMasked() == MotionEvent.ACTION_DOWN && paneB != null && paneB.getVisibility() == View.VISIBLE) {
+            android.graphics.Rect rb = new android.graphics.Rect(), ra = new android.graphics.Rect();
+            paneB.getGlobalVisibleRect(rb);
+            paneA.getGlobalVisibleRect(ra);
+            int x = (int) ev.getRawX(), y = (int) ev.getRawY();
+            int was = activePane;
+            if (rb.contains(x, y)) activePane = 1;
+            else if (ra.contains(x, y)) activePane = 0;
+            if (was != activePane) {
+                page = activePane == 0 ? paneAPage : paneBPage;
+                arrangePanes();
+            }
+        }
+        if (swipe != null && !split && page != 2) swipe.onTouchEvent(ev);
         return super.dispatchTouchEvent(ev);
     }
 
@@ -1312,7 +1420,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         turnBox.setLayoutParams(tp);
         if (mapSplit != null) {
             mapSplit.setOrientation(LinearLayout.HORIZONTAL);
-            if (roadMini != null) roadMini.setVisibility(land ? View.VISIBLE : View.GONE);
+            if (roadMini != null) roadMini.setVisibility(land && !split ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -1320,6 +1428,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         applyOrientation(newConfig.orientation);
+        arrangePanes();
     }
 
     @Override
