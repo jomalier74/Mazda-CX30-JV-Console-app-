@@ -74,6 +74,31 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private boolean night;
     private int cBg, cCard, cLine, cInk, cMuted, cAccent, cTileOff, cSign;
 
+    private int colorTheme;
+    private static final String[] COLOR_THEMES = {"Natural", "Ocean", "Soul red", "Forest", "Sunset", "Purple", "Graphite"};
+    // per theme: accent day, accent night, sign day, sign night, background day, background night
+    private static final String[][] THEME_COLORS = {
+            {"#1F6FD1", "#6EA8FE", "#1E6B3A", "#17502C", "#EEF1F4", "#0F1115"},
+            {"#0E7C9E", "#5CC8E8", "#0B5D7A", "#0A4A60", "#EAF4F7", "#0C1418"},
+            {"#B3202A", "#FF6B73", "#8E1B22", "#6E1519", "#F6EFEF", "#140F10"},
+            {"#2E7D32", "#7BD99A", "#1B5E20", "#154A19", "#EEF4EE", "#0E130F"},
+            {"#D9622B", "#FFA066", "#A3461A", "#7A3413", "#FBF1EA", "#16110E"},
+            {"#6A4BC4", "#B39DFF", "#4A348F", "#3A2A70", "#F1EFF8", "#111019"},
+            {"#3A4250", "#C7CFDB", "#2B313B", "#232830", "#EDEEF0", "#0F1012"}};
+
+    private void pickColorStyle() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Color style")
+                .setSingleChoiceItems(COLOR_THEMES, colorTheme, (d, which) -> {
+                    colorTheme = which;
+                    prefs.edit().putInt("colorTheme", colorTheme).apply();
+                    d.dismiss();
+                    rebuild();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
     private void loadPalette() {
         if (night) {
             cBg = Color.parseColor("#0F1115"); cCard = Color.parseColor("#181B21"); cLine = Color.parseColor("#262A32");
@@ -84,6 +109,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             cInk = Color.parseColor("#14181F"); cMuted = Color.parseColor("#5B6573"); cAccent = Color.parseColor("#1F6FD1");
             cTileOff = Color.parseColor("#E4E8ED"); cSign = Color.parseColor("#1E6B3A");
         }
+        String[] th = THEME_COLORS[Math.max(0, Math.min(THEME_COLORS.length - 1, colorTheme))];
+        cAccent = Color.parseColor(night ? th[1] : th[0]);
+        cSign = Color.parseColor(night ? th[3] : th[2]);
+        cBg = Color.parseColor(night ? th[5] : th[4]);
     }
 
     private boolean computeNight() {
@@ -187,6 +216,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         nightMode = prefs.getInt("night", 0);
         style = prefs.getInt("style", prefs.getBoolean("easy", true) ? 2 : 0);
         headingUp = prefs.getBoolean("headingUp", true);
+        colorTheme = prefs.getInt("colorTheme", 0);
         split = prefs.getBoolean("split", false);
         paneAPage = prefs.getInt("paneA", 1);
         paneBPage = prefs.getInt("paneB", 2);
@@ -513,8 +543,9 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         r2.addView(access);
         settings.addView(sectionLabel("Display and sound"));
         settings.addView(r2);
-        settings.addView(sectionLabel("Map"));
+        settings.addView(sectionLabel("Colors and map"));
         LinearLayout rMap = row();
+        rMap.addView(button("Color style: " + COLOR_THEMES[colorTheme], v -> pickColorStyle()));
         rMap.addView(button("Map style", v -> pickMapStyle()));
         settings.addView(rMap);
         settings.addView(sectionLabel("Car adapter"));
