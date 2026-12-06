@@ -161,11 +161,17 @@ public class RoadView extends View {
         }
 
         if (!laneDataKnown) {
+            String msg = "Lane count not known here";
             p.setStyle(Paint.Style.FILL);
-            p.setColor(c("#5B6573", "#8C95A3"));
-            p.setTextSize(H * 0.035f);
+            p.setTextSize(Math.max(H * 0.032f, 11f));
             p.setTextAlign(Paint.Align.CENTER);
-            cv.drawText("Lane count not known here", W / 2f, y0 + H * 0.06f, p);
+            float tw = p.measureText(msg), pad = p.getTextSize() * 0.6f;
+            float ty = p.getTextSize() * 1.6f;   // top of the view, above the road
+            p.setColor(c("#E6FFFFFF", "#E6101418"));
+            cv.drawRoundRect(W / 2f - tw / 2f - pad, ty - p.getTextSize() - pad * 0.5f,
+                    W / 2f + tw / 2f + pad, ty + pad * 0.7f, pad, pad, p);
+            p.setColor(c("#5B6573", "#AAB3C0"));
+            cv.drawText(msg, W / 2f, ty, p);
         }
     }
 

@@ -395,9 +395,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         splitBtn.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
         splitBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         header.addView(splitBtn);
-        Button gear = button("Settings", v -> showPage(5));
+        Button gear = button(narrow ? "\u2699" : "Settings", v -> showPage(5));
+        if (narrow) clockTv.setPadding(dp(8), 0, dp(4), 0);
         gear.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
-        gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, narrow ? 18 : 13);
         header.addView(gear);
         root.addView(header);
 
@@ -557,14 +558,19 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         Button access = button("Arrows", v -> openNotificationAccess());
         easyBtn = button("", v -> cycleStyle());
         voiceBtn = button("", v -> toggleVoice());
+        LinearLayout r2b = row();
         r2.addView(easyBtn);
         r2.addView(voiceBtn);
-        r2.addView(hudBtn);
-        r2.addView(nightBtn);
-        r2.addView(access);
+        r2b.addView(hudBtn);
+        r2b.addView(nightBtn);
         settings.addView(sectionLabel("Display and sound"));
         settings.addView(r2);
+        settings.addView(r2b);
         settings.addView(sectionLabel("Arrow check (Google Maps connection)"));
+        access.setText("Turn on arrow access (Notification access)");
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        ap.setMargins(dp(4), dp(3), dp(4), dp(6));
+        settings.addView(access, ap);
         checkTv = text("", 14, cInk, false);
         checkTv.setPadding(dp(14), dp(12), dp(14), dp(12));
         checkTv.setBackground(cardBg(cCard, 16));
@@ -2241,7 +2247,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         if (checkTv == null) return;
         StringBuilder sb = new StringBuilder();
         boolean access = hasNotificationAccess();
-        sb.append(access ? "1. Arrow access: ON" : "1. Arrow access: OFF  → tap Arrows above and switch on CX-30 JV Console").append("\n");
+        sb.append(access ? "1. Arrow access: ON" : "1. Arrow access: OFF  → tap \"Turn on arrow access\" below. This is NOT the \"Allow notifications\" switch").append("\n");
         sb.append(NavListenerService.isConnected() ? "2. Connected to notifications: YES" : "2. Connected to notifications: NO  → tap Reconnect arrows, or switch access off and on").append("\n");
         if (NavListenerService.mapsCount == 0) {
             sb.append("3. Google Maps messages seen: none yet\n   → start navigation in Google Maps (phone or Android Auto), wait 10 seconds, then come back here");
@@ -2599,6 +2605,17 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     }
 
     private void openNotificationAccess() {
+        // Android 11+: open this app's own switch directly
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent d = new Intent("android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS");
+                d.putExtra("android.provider.extra.NOTIFICATION_LISTENER_COMPONENT_NAME",
+                        new android.content.ComponentName(this, NavListenerService.class).flattenToString());
+                startActivity(d);
+                Toast.makeText(this, "Switch on \"Allow notification access\"", Toast.LENGTH_LONG).show();
+                return;
+            } catch (Exception ignored) { }
+        }
         try {
             startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
             Toast.makeText(this, "Turn on CX-30 JV Console", Toast.LENGTH_LONG).show();
