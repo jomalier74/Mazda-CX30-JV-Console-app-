@@ -776,6 +776,12 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         paneA.setForeground(twoUp && activePane == 0 ? outline() : null);
         paneB.setForeground(twoUp && activePane == 1 ? outline() : null);
         if (roadMini != null) roadMini.setVisibility(land && !twoUp ? View.VISIBLE : View.GONE);
+        // Map next to Road or Drive: the turn is already shown there, so no second sign on the map
+        if (mapSignView != null) {
+            boolean other = twoUp && (paneAPage == 2 || paneBPage == 2)
+                    && (paneAPage == 1 || paneBPage == 1 || paneAPage == 0 || paneBPage == 0);
+            mapSignView.setVisibility(other ? View.GONE : View.VISIBLE);
+        }
         int hi = twoUp ? (activePane == 0 ? paneAPage : paneBPage) : page;
         for (int k = 0; k < tabs.length; k++) {
             Button b = tabs[k];
@@ -1768,6 +1774,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     }
 
     private TextView mapLimitTv;
+    private View mapSignView;
 
     private View buildRoadPage() {
         FrameLayout f = new FrameLayout(this);
@@ -1776,13 +1783,17 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         LinearLayout sgn = greenSign(true);
         roadArrowIv = new ImageView(this);
         roadArrowIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        sgn.addView(roadArrowIv, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        sgn.setPadding(dp(12), dp(6), dp(14), dp(6));
+        sgn.addView(roadArrowIv, new LinearLayout.LayoutParams(dp(46), dp(46)));
         LinearLayout tx = new LinearLayout(this);
         tx.setOrientation(LinearLayout.VERTICAL);
-        tx.setPadding(dp(12), 0, 0, 0);
-        roadDistTv = text("", 34, Color.WHITE, true);
-        roadStreetTv = text("", 17, Color.WHITE, false);
-        roadStreetTv.setMaxLines(2);
+        tx.setPadding(dp(10), 0, 0, 0);
+        roadDistTv = text("", 26, Color.WHITE, true);
+        roadDistTv.setSingleLine(true);
+        roadDistTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        roadStreetTv = text("", 15, Color.WHITE, false);
+        roadStreetTv.setMaxLines(1);
+        roadStreetTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tx.addView(roadDistTv);
         tx.addView(roadStreetTv);
         sgn.addView(tx, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -1850,6 +1861,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP);
         slp.setMargins(dp(10), dp(10), dp(10), 0);
         mf.addView(sgn, slp);
+        mapSignView = sgn;
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
         blp.setMargins(dp(10), 0, 0, dp(10));
         mf.addView(speedBadge(true), blp);
