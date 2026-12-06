@@ -2029,6 +2029,61 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         prefs.edit().putFloat("mapZoom", (float) z).apply();
     }
 
+    // ---- Compass heading when stopped or slow (GPS gives no direction below walking speed) ----
+    private long lastMoveTime;
+    private float declination;
+    private float compassHeading = Float.NaN;
+    private long lastCompassApply;
+    private final float[] rotM = new float[9];
+
+    private final android.hardware.SensorEventListener compassListener = new android.hardware.SensorEventListener() {
+        @Override
+        public void onSensorChanged(android.hardware.SensorEvent e) {
+            try {
+                android.hardware.SensorManager.getRotationMatrixFromVector(rotM, e.values);
+                float ex, ny;
+                if (Math.abs(rotM[8]) > 0.7f) {
+                    // lying flat: use the top of the screen
+                    int rot = getWindowManager().getDefaultDisplay().getRotation();
+                    float ux = 0, uy = 1;
+                    if (rot == android.view.Surface.ROTATION_90) { ux = 1; uy = 0; }
+                    else if (rot == android.view.Surface.ROTATION_180) { ux = 0; uy = -1; }
+                    else if (rot == android.view.Surface.ROTATION_270) { ux = -1; uy = 0; }
+                    ex = rotM[0] * ux + rotM[1] * uy;
+                    ny = rotM[3] * ux + rotM[4] * uy;
+                } else {
+                    // standing in a mount: use the direction the back of the device faces (the road ahead)
+                    ex = -rotM[2];
+                    ny = -rotM[5];
+                }
+                float h = (float) Math.toDegrees(Math.atan2(ex, ny)) + declination;
+                h = (h + 360f) % 360f;
+                if (Float.isNaN(compassHeading)) compassHeading = h;
+                else {
+                    float diff = ((h - compassHeading + 540f) % 360f) - 180f;
+                    compassHeading = (compassHeading + diff * 0.15f + 360f) % 360f;
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastMoveTime > 3000 && now - lastCompassApply > 150) {
+                    float d = ((compassHeading - lastBearing + 540f) % 360f) - 180f;
+                    if (Math.abs(d) > 2f) {
+                        lastBearing = compassHeading;
+                        lastCompassApply = now;
+                        applyMapView();
+                        if (clusterMap != null && clusterMarker != null) {
+                            if (headingUp) clusterMap.setMapOrientation(-lastBearing);
+                            else clusterMarker.setIcon(new BitmapDrawable(getResources(), carIcon(lastBearing)));
+                            clusterMap.invalidate();
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+
+        @Override
+        public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) { }
+    };
+
     /** North up, or heading up (the map turns so the road ahead points up). */
     private void applyMapView() {
         if (mapView == null || carMarker == null) return;
@@ -2124,7 +2179,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             if (trail.size() > 3000) trail.remove(0);
             if (trailLine != null) trailLine.addPoint(gp);
         }
-        if (l.hasBearing() && l.getSpeed() > 2) lastBearing = l.getBearing();
+        if (l.hasBearing() && l.getSpeed() > 2) {
+            lastBearing = l.getBearing();
+            lastMoveTime = System.currentTimeMillis();
+        }
+        try {
+            declination = new android.hardware.GeomagneticField((float) l.getLatitude(), (float) l.getLongitude(),
+                    (float) l.getAltitude(), System.currentTimeMillis()).getDeclination();
+        } catch (Exception ignored) { }
         applyMapView();
         if (isShown(2)) mapView.getController().animateTo(gp);
         else mapView.getController().setCenter(gp);
@@ -2193,6 +2255,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             android.hardware.Sensor acc = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
             tiltStart = System.currentTimeMillis();
             if (acc != null) sensors.registerListener(tiltListener, acc, android.hardware.SensorManager.SENSOR_DELAY_UI);
+            android.hardware.Sensor rv = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ROTATION_VECTOR);
+            if (rv != null) sensors.registerListener(compassListener, rv, android.hardware.SensorManager.SENSOR_DELAY_UI);
         } catch (Exception ignored) {
         }
         startGps();
@@ -2214,6 +2278,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         if (clusterMap != null) clusterMap.onPause();
         try {
             if (sensors != null) sensors.unregisterListener(tiltListener);
+            if (sensors != null) sensors.unregisterListener(compassListener);
         } catch (Exception ignored) {
         }
         handler.removeCallbacks(ticker);
