@@ -28,7 +28,6 @@ import android.view.GestureDetector;
 import android.view.MotionEvent;
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory;
 import org.osmdroid.tileprovider.tilesource.ITileSource;
-import org.osmdroid.tileprovider.tilesource.XYTileSource;
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.CustomZoomButtonsController;
 import org.osmdroid.views.MapView;
@@ -319,7 +318,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         root.setPadding(dp(16), dp(12), dp(16), dp(10));
 
         LinearLayout header = row();
-        TextView title = text("Mazda CX-30 JV Console", 19, cInk, true);
+        boolean narrow = getResources().getConfiguration().screenWidthDp < 600;
+        TextView title = text(narrow ? "CX-30 JV" : "Mazda CX-30 JV Console", narrow ? 18 : 19, cInk, true);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         modeChip = text("GPS only", 13, cMuted, true);
         modeChip.setPadding(dp(12), dp(5), dp(12), dp(5));
@@ -528,7 +530,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             Button b = new Button(this);
             b.setText(names[i]);
             b.setAllCaps(false);
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            b.setSingleLine(true);
+            b.setPadding(0, 0, 0, 0);
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             b.setTag("bold");
             styleText(b, true);
             b.setOnClickListener(v -> showPage(idx));
@@ -1105,7 +1111,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         clp.setMargins(0, dp(70), dp(10), 0);
         mf.addView(ctl, clp);
 
-        TextView credit = text("© OpenStreetMap contributors · © CARTO · USGS", 11, Color.parseColor("#444444"), false);
+        TextView credit = text("© OpenStreetMap contributors", 11, Color.parseColor("#444444"), false);
         credit.setBackgroundColor(Color.parseColor("#CCFFFFFF"));
         credit.setPadding(dp(4), dp(1), dp(4), dp(1));
         mf.addView(credit, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END));
@@ -1121,20 +1127,12 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     private static ITileSource tileSource(int type) {
         switch (type) {
-            case 1:
-                return new XYTileSource("CartoVoyager", 1, 19, 256, ".png",
-                        new String[]{"https://a.basemaps.cartocdn.com/rastertiles/voyager/", "https://b.basemaps.cartocdn.com/rastertiles/voyager/", "https://c.basemaps.cartocdn.com/rastertiles/voyager/"},
-                        "© OpenStreetMap contributors © CARTO");
-            case 2:
-                return new XYTileSource("CartoDark", 1, 19, 256, ".png",
-                        new String[]{"https://a.basemaps.cartocdn.com/dark_all/", "https://b.basemaps.cartocdn.com/dark_all/", "https://c.basemaps.cartocdn.com/dark_all/"},
-                        "© OpenStreetMap contributors © CARTO");
             case 3:
                 return TileSourceFactory.OpenTopo;
             case 4:
                 return TileSourceFactory.USGS_SAT;
             default:
-                return TileSourceFactory.MAPNIK;
+                return TileSourceFactory.MAPNIK;   // Standard, Clean and Dark all use free OpenStreetMap
         }
     }
 
@@ -1142,14 +1140,24 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private void applyMapType() {
         if (mapView == null) return;
         mapView.setTileSource(tileSource(mapType));
-        boolean dim = night && (mapType == 0 || mapType == 1 || mapType == 3);
-        if (dim) {
-            android.graphics.ColorMatrix inv = new android.graphics.ColorMatrix(new float[]{
-                    -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0});
-            mapView.getOverlayManager().getTilesOverlay().setColorFilter(new android.graphics.ColorMatrixColorFilter(inv));
-        } else {
-            mapView.getOverlayManager().getTilesOverlay().setColorFilter(null);
+        android.graphics.ColorMatrix cm = null;
+        boolean dark = mapType == 2 || (night && (mapType == 0 || mapType == 1 || mapType == 3));
+        if (dark) {
+            // invert, then soften so roads read light-grey on a dark background
+            cm = new android.graphics.ColorMatrix(new float[]{
+                    -0.85f, 0, 0, 0, 230, 0, -0.85f, 0, 0, 230, 0, 0, -0.80f, 0, 235, 0, 0, 0, 1, 0});
+            android.graphics.ColorMatrix sat = new android.graphics.ColorMatrix();
+            sat.setSaturation(0.35f);
+            cm.postConcat(sat);
+        } else if (mapType == 1) {
+            // Clean: softer, calmer colors like the design
+            cm = new android.graphics.ColorMatrix();
+            cm.setSaturation(0.55f);
+            android.graphics.ColorMatrix lift = new android.graphics.ColorMatrix(new float[]{
+                    0.92f, 0, 0, 0, 18, 0, 0.92f, 0, 0, 18, 0, 0, 0.92f, 0, 20, 0, 0, 0, 1, 0});
+            cm.postConcat(lift);
         }
+        mapView.getOverlayManager().getTilesOverlay().setColorFilter(cm == null ? null : new android.graphics.ColorMatrixColorFilter(cm));
         mapView.invalidate();
     }
     private Polyline trailLine;
@@ -1724,7 +1732,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     private void updateStatus() {
         String gps = !hasLocation() ? "Location off" : (lastFix == 0 ? "GPS searching…" : "GPS ok");
-        String nav = hasNotificationAccess() ? "Arrow access on" : "Arrow access off: tap Arrow access";
+        String nav = hasNotificationAccess() ? "Arrow access on" : "Arrow access off: Settings › Arrows";
         String lim = (limitKmh > 0 ? "Limit found" : "No limit data") + " · " + (roadLanes > 0 ? roadLanes + " lanes" : "No lane data");
         statusTv.setText(gps + "  ·  " + nav + "  ·  " + lim);
     }
