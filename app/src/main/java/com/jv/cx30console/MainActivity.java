@@ -41,7 +41,7 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public class MainActivity extends Activity implements LocationListener, NavListenerService.Listener {
+public class MainActivity extends Activity implements LocationListener, NavListenerService.Listener, CarData.Listener, MediaHelper.Listener {
 
     private static final int BLUE = Color.parseColor("#1565FF");
     private static final int DEEP = Color.parseColor("#061A44");
@@ -56,6 +56,44 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private static final int STRAIGHT_BG = Color.parseColor("#2DD4BF");
     private static final int DARK_INK = Color.parseColor("#1A0B02");
     private static final int SOFT_WHITE = Color.parseColor("#F2F5F9");
+
+    // Natural day / night palette (switches at sunset)
+    private boolean night;
+    private int cBg, cCard, cLine, cInk, cMuted, cAccent, cTileOff, cSign;
+
+    private void loadPalette() {
+        if (night) {
+            cBg = Color.parseColor("#0F1115"); cCard = Color.parseColor("#181B21"); cLine = Color.parseColor("#262A32");
+            cInk = Color.parseColor("#E8EBF0"); cMuted = Color.parseColor("#8C95A3"); cAccent = Color.parseColor("#6EA8FE");
+            cTileOff = Color.parseColor("#1F232A"); cSign = Color.parseColor("#17502C");
+        } else {
+            cBg = Color.parseColor("#EEF1F4"); cCard = Color.WHITE; cLine = Color.parseColor("#DDE2E8");
+            cInk = Color.parseColor("#14181F"); cMuted = Color.parseColor("#5B6573"); cAccent = Color.parseColor("#1F6FD1");
+            cTileOff = Color.parseColor("#E4E8ED"); cSign = Color.parseColor("#1E6B3A");
+        }
+    }
+
+    private boolean computeNight() {
+        if (nightMode == 1) return true;
+        if (nightMode == 2) return false;
+        return Double.isNaN(lastLat) ? SunTimes.isNightByClock() : SunTimes.isNight(lastLat, lastLon);
+    }
+
+    // Pages, car data and media
+    private FrameLayout pages;
+    private View[] pageViews = new View[4];
+    private final Button[] tabs = new Button[4];
+    private int page;
+    private TextView modeChip;
+    private DialView speedDial, rpmDial;
+    private TextView carStateTv, coolTv, fuelTv, voltTv, loadTv, intakeTv, codesTv, carSpeedTv;
+    private Button connectBtn;
+    private TextView mediaAppTv, mediaTitleTv, mediaArtistTv, mediaHintTv;
+    private ProgressBar mediaProgress;
+    private Button playBtn;
+    private ObdManager obd;
+    private MediaHelper media;
+    private float gpsKmh;
 
     private FrameLayout frame;
     private View leftGlow, rightGlow;
@@ -101,7 +139,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         @Override
         public void run() {
             clockTv.setText(android.text.format.DateFormat.getTimeFormat(MainActivity.this).format(new java.util.Date()));
-            if (lastFix > 0 && System.currentTimeMillis() - lastFix > 5000) speedTv.setText("--");
+            showSpeed();
+            if (page == 2) onMedia();
             if (System.currentTimeMillis() - lastNightCheck > 60000) applyNight();
             updateStatus();
             handler.postDelayed(this, 1000);
@@ -140,6 +179,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             tone = null;
         }
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+        obd = new ObdManager(this);
+        media = new MediaHelper(this, this);
+        page = prefs.getInt("page", 0);
+        night = computeNight();
+        loadPalette();
         buildUi();
         applyOrientation(getResources().getConfiguration().orientation);
         applyHud();
@@ -199,14 +243,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         Button b = new Button(this);
         b.setText(s);
         b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
+        b.setTextColor(cInk);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         b.setTag("bold");
         styleText(b, true);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(MID);
-        bg.setStroke(dp(1), Color.parseColor("#2B56A8"));
-        bg.setCornerRadius(dp(12));
+        bg.setColor(cCard);
+        bg.setStroke(dp(1), cLine);
+        bg.setCornerRadius(dp(14));
         b.setBackground(bg);
         b.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
@@ -228,10 +272,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         root.setPadding(dp(16), dp(12), dp(16), dp(10));
 
         LinearLayout header = row();
-        TextView title = text("Mazda CX-30 JV Console", 20, Color.WHITE, true);
+        TextView title = text("Mazda CX-30 JV Console", 19, cInk, true);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        clockTv = text("--:--", 18, SOFT, false);
+        modeChip = text("GPS only", 13, cMuted, true);
+        modeChip.setPadding(dp(12), dp(5), dp(12), dp(5));
+        clockTv = text("--:--", 18, cMuted, false);
+        clockTv.setPadding(dp(12), 0, 0, 0);
         header.addView(title);
+        header.addView(modeChip);
         header.addView(clockTv);
         root.addView(header);
 
@@ -239,13 +287,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         laneBar = row();
         laneBar.setPadding(dp(10), dp(6), dp(10), dp(6));
         GradientDrawable lb = new GradientDrawable();
-        lb.setColor(Color.parseColor("#0A1530"));
-        lb.setCornerRadius(dp(14));
+        lb.setColor(cCard);
+        lb.setStroke(dp(1), cLine);
+        lb.setCornerRadius(dp(16));
         laneBar.setBackground(lb);
-        laneCountTv = text("", 14, SOFT, false);
+        laneCountTv = text("", 14, cMuted, false);
         laneCountTv.setMinWidth(dp(64));
         laneTiles = row();
-        laneHintTv = text("", 15, Color.WHITE, true);
+        laneHintTv = text("", 15, cInk, true);
         laneHintTv.setGravity(Gravity.END);
         laneHintTv.setMinWidth(dp(84));
         laneBar.addView(laneCountTv);
@@ -256,9 +305,12 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         root.addView(laneBar, lbp);
         laneBar.setVisibility(View.GONE);
 
+        pages = new FrameLayout(this);
+        root.addView(pages, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         content = new LinearLayout(this);
         content.setGravity(Gravity.CENTER);
-        root.addView(content, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        pages.addView(content, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        pageViews[0] = content;
 
         // Speed column with speed-limit sign
         speedCol = new LinearLayout(this);
@@ -268,10 +320,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         LinearLayout speedStack = new LinearLayout(this);
         speedStack.setOrientation(LinearLayout.VERTICAL);
         speedStack.setGravity(Gravity.CENTER);
-        speedTv = text("--", 120, Color.WHITE, true);
+        speedTv = text("--", 120, cInk, true);
         speedTv.setGravity(Gravity.CENTER);
         speedTv.setIncludeFontPadding(false);
-        unitTv = text(mph ? "mph" : "km/h", 22, SOFT, false);
+        unitTv = text(mph ? "mph" : "km/h", 22, cMuted, false);
         unitTv.setGravity(Gravity.CENTER);
         speedStack.addView(speedTv);
         speedStack.addView(unitTv);
@@ -305,8 +357,9 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         turnBox.setGravity(Gravity.CENTER_VERTICAL);
         turnBox.setPadding(dp(16), dp(16), dp(16), dp(16));
         GradientDrawable tb = new GradientDrawable();
-        tb.setColor(BLUE);
-        tb.setCornerRadius(dp(20));
+        tb.setColor(cSign);
+        tb.setStroke(dp(3), Color.WHITE);
+        tb.setCornerRadius(dp(22));
         turnBox.setBackground(tb);
         turnBg = tb;
 
@@ -324,7 +377,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(1000);
         progress.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
-        progress.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#0A3FB0")));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#55FFFFFF")));
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
         plp.setMargins(0, dp(8), 0, 0);
         turnText.addView(distTv);
@@ -353,7 +406,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         LinearLayout r1 = row();
         unitsBtn = button(mph ? "Units: mph" : "Units: km/h", v -> toggleUnits());
         Button minus = button("Alert −5", v -> changeAlert(-5));
-        alertTv = text("", 14, Color.WHITE, true);
+        alertTv = text("", 14, cInk, true);
         alertTv.setGravity(Gravity.CENTER);
         alertTv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         Button plus = button("Alert +5", v -> changeAlert(5));
@@ -361,7 +414,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         r1.addView(minus);
         r1.addView(alertTv);
         r1.addView(plus);
-        root.addView(r1);
+        LinearLayout settings = new LinearLayout(this);
+        settings.setOrientation(LinearLayout.VERTICAL);
+        settings.setPadding(0, dp(8), 0, 0);
+        settings.addView(sectionLabel("Speed and alarm"));
+        settings.addView(r1);
 
         // Controls row 2: HUD, night, arrow access
         LinearLayout r2 = row();
@@ -375,12 +432,52 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         r2.addView(hudBtn);
         r2.addView(nightBtn);
         r2.addView(access);
-        root.addView(r2);
+        settings.addView(sectionLabel("Display and sound"));
+        settings.addView(r2);
+        settings.addView(sectionLabel("Car adapter"));
+        LinearLayout r3 = row();
+        r3.addView(button("Choose adapter", v -> chooseAdapter()));
+        r3.addView(button("Read codes", v -> {
+            obd.readCodes();
+            Toast.makeText(this, CarData.connected ? "Reading codes…" : "Connect the car first", Toast.LENGTH_SHORT).show();
+        }));
+        settings.addView(r3);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(settings);
+        pages.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        pageViews[3] = sv;
+        pageViews[1] = buildCarPage();
+        pageViews[2] = buildMediaPage();
 
-        statusTv = text("", 13, SOFT, false);
+        statusTv = text("", 12, cMuted, false);
         statusTv.setGravity(Gravity.CENTER);
-        statusTv.setPadding(0, dp(4), 0, 0);
+        statusTv.setPadding(0, dp(4), 0, dp(4));
         root.addView(statusTv);
+
+        // Bottom tabs
+        LinearLayout tabBar = row();
+        tabBar.setPadding(dp(6), dp(6), dp(6), dp(6));
+        GradientDrawable tbb = new GradientDrawable();
+        tbb.setColor(cCard);
+        tbb.setStroke(dp(1), cLine);
+        tbb.setCornerRadius(dp(999));
+        tabBar.setBackground(tbb);
+        String[] names = {"Drive", "Car", "Media", "Settings"};
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            Button b = new Button(this);
+            b.setText(names[i]);
+            b.setAllCaps(false);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            b.setTag("bold");
+            styleText(b, true);
+            b.setOnClickListener(v -> showPage(idx));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            tlp.setMargins(dp(3), 0, dp(3), 0);
+            tabBar.addView(b, tlp);
+            tabs[i] = b;
+        }
+        root.addView(tabBar);
 
         frame = new FrameLayout(this);
         frame.addView(root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -394,6 +491,394 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         updateAlertLabel();
         updateModeLabels();
         showNav(null);
+        showPage(page);
+        onCarData();
+        onMedia();
+    }
+
+    private TextView sectionLabel(String s) {
+        TextView t = text(s, 13, cMuted, true);
+        t.setPadding(dp(6), dp(12), 0, dp(4));
+        return t;
+    }
+
+    private GradientDrawable cardBg(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        if (color == cCard) g.setStroke(dp(1), cLine);
+        return g;
+    }
+
+    private void showPage(int i) {
+        page = i;
+        prefs.edit().putInt("page", i).apply();
+        for (int k = 0; k < 4; k++) {
+            if (pageViews[k] != null) pageViews[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
+            Button b = tabs[k];
+            if (b == null) continue;
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(dp(999));
+            g.setColor(k == i ? cAccent : Color.TRANSPARENT);
+            b.setBackground(g);
+            b.setTextColor(k == i ? (night ? Color.parseColor("#0B1730") : Color.WHITE) : cMuted);
+        }
+        if (i == 2) {
+            media.refresh();
+            onMedia();
+        }
+    }
+
+    // ---------- Car page ----------
+
+    private TextView tileValue(LinearLayout rowView, String label) {
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setPadding(dp(14), dp(10), dp(14), dp(10));
+        t.setBackground(cardBg(cCard, 18));
+        t.addView(text(label, 12, cMuted, false));
+        TextView v = text("--", 24, cInk, true);
+        t.addView(v);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        rowView.addView(t, lp);
+        return v;
+    }
+
+    private View buildCarPage() {
+        LinearLayout pageL = new LinearLayout(this);
+        pageL.setOrientation(LinearLayout.VERTICAL);
+        pageL.setPadding(0, dp(6), 0, dp(6));
+
+        LinearLayout dials = row();
+        speedDial = new DialView(this);
+        speedDial.setScale(mph ? 120 : 200, mph ? 20 : 40, mph ? 5 : 10, -1, 1, mph ? "MPH" : "KM/H");
+        speedDial.setFont(fontBold);
+        speedDial.setNight(night);
+        rpmDial = new DialView(this);
+        rpmDial.setScale(8000, 1000, 250, 6500, 1000, "x1000 R/MIN");
+        rpmDial.setFont(fontBold);
+        rpmDial.setNight(night);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, dp(190), 1f);
+        dlp.setMargins(dp(4), 0, dp(4), 0);
+        dials.addView(speedDial, dlp);
+        LinearLayout.LayoutParams dlp2 = new LinearLayout.LayoutParams(0, dp(190), 1f);
+        dlp2.setMargins(dp(4), 0, dp(4), 0);
+        dials.addView(rpmDial, dlp2);
+        pageL.addView(dials);
+
+        carSpeedTv = text("", 14, cMuted, false);
+        carSpeedTv.setGravity(Gravity.CENTER);
+        pageL.addView(carSpeedTv);
+
+        LinearLayout banner = row();
+        banner.setPadding(dp(14), dp(10), dp(10), dp(10));
+        banner.setBackground(cardBg(cCard, 18));
+        carStateTv = text("", 15, cInk, true);
+        carStateTv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        banner.addView(carStateTv);
+        connectBtn = button("Connect car", v -> onConnectTap());
+        connectBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(150), dp(48)));
+        connectBtn.setOnLongClickListener(v -> {
+            chooseAdapter();
+            return true;
+        });
+        banner.addView(connectBtn);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(dp(4), dp(8), dp(4), dp(4));
+        pageL.addView(banner, blp);
+
+        LinearLayout ra = row(), rb = row();
+        coolTv = tileValue(ra, "Engine temp");
+        fuelTv = tileValue(ra, "Fuel");
+        voltTv = tileValue(ra, "Battery");
+        loadTv = tileValue(rb, "Engine load");
+        intakeTv = tileValue(rb, "Intake air");
+        TextView rpmTile = tileValue(rb, "Speed source");
+        rpmTile.setTag("bold");
+        sourceTv = rpmTile;
+        pageL.addView(ra);
+        pageL.addView(rb);
+
+        codesTv = text("", 15, cInk, false);
+        codesTv.setPadding(dp(14), dp(12), dp(14), dp(12));
+        codesTv.setBackground(cardBg(cCard, 18));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        pageL.addView(codesTv, clp);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(pageL);
+        pages.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        return sv;
+    }
+
+    private TextView sourceTv;
+
+    private String temp(int c) {
+        if (c == Integer.MIN_VALUE) return "--";
+        return mph ? Math.round(c * 9f / 5f + 32) + "°F" : c + "°C";
+    }
+
+    @Override
+    public void onCarData() {
+        if (modeChip == null) return;
+        GradientDrawable chip = new GradientDrawable();
+        chip.setCornerRadius(dp(999));
+        String state;
+        if (CarData.connected) {
+            state = "Car connected";
+            chip.setColor(night ? Color.parseColor("#163322") : Color.parseColor("#E3F1E7"));
+            modeChip.setTextColor(night ? Color.parseColor("#7BD99A") : Color.parseColor("#23643A"));
+        } else if (obd.isWanted()) {
+            state = CarData.state;
+            chip.setColor(night ? Color.parseColor("#3A2E12") : Color.parseColor("#FBF1DC"));
+            modeChip.setTextColor(night ? Color.parseColor("#F2C46B") : Color.parseColor("#8A5A12"));
+        } else {
+            state = "GPS only";
+            chip.setColor(cTileOff);
+            modeChip.setTextColor(cMuted);
+        }
+        modeChip.setBackground(chip);
+        modeChip.setText(state);
+        if (carStateTv == null) return;
+        carStateTv.setText(CarData.connected ? "Car connected · live engine data"
+                : obd.isWanted() ? CarData.state
+                : "GPS-only mode · plug in the iCar Pro and tap Connect");
+        connectBtn.setText(CarData.connected ? "Disconnect" : obd.isWanted() ? "Stop" : "Connect car");
+        coolTv.setText(temp(CarData.coolantC));
+        coolTv.setTextColor(CarData.coolantC != Integer.MIN_VALUE && CarData.coolantC >= 110 ? RED : cInk);
+        fuelTv.setText(CarData.fuelPct >= 0 ? CarData.fuelPct + "%" : "--");
+        voltTv.setText(CarData.volts > 0 ? String.format(Locale.US, "%.1f V", CarData.volts) : "--");
+        voltTv.setTextColor(CarData.volts > 0 && (CarData.volts < 11.8f || CarData.volts > 15.2f) ? RED : cInk);
+        loadTv.setText(CarData.loadPct >= 0 ? CarData.loadPct + "%" : "--");
+        intakeTv.setText(temp(CarData.intakeC));
+        sourceTv.setText(CarData.freshSpeedKmh() >= 0 ? "Car" : "GPS");
+        rpmDial.setValue(CarData.connected && CarData.rpm >= 0 ? CarData.rpm : Float.NaN);
+        if (CarData.codes == null) {
+            codesTv.setText(CarData.connected ? "Check engine: reading…" : "Check engine: connect the car to read codes");
+            codesTv.setTextColor(cMuted);
+        } else if (CarData.codes.isEmpty()) {
+            codesTv.setText("Check engine: no codes");
+            codesTv.setTextColor(night ? Color.parseColor("#7BD99A") : Color.parseColor("#23643A"));
+        } else {
+            StringBuilder sb = new StringBuilder("Check engine: " + CarData.codes.size() + (CarData.codes.size() == 1 ? " code" : " codes"));
+            for (String code : CarData.codes) sb.append("\n").append(code).append(" · ").append(DtcInfo.describe(code));
+            codesTv.setText(sb.toString());
+            codesTv.setTextColor(cInk);
+        }
+        showSpeed();
+    }
+
+    private String[] btPerms() {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            return new String[]{Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT};
+        }
+        return new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
+    }
+
+    private boolean hasBtPerms() {
+        for (String perm : btPerms()) if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) return false;
+        return true;
+    }
+
+    private boolean pendingChoose;
+
+    private void onConnectTap() {
+        if (obd.isWanted()) {
+            obd.disconnect();
+            prefs.edit().putBoolean("obdAuto", false).apply();
+            onCarData();
+            return;
+        }
+        if (!hasBtPerms()) {
+            pendingChoose = false;
+            requestPermissions(btPerms(), 2);
+            return;
+        }
+        if (!obd.bluetoothOn()) {
+            Toast.makeText(this, "Turn on Bluetooth first", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String addr = prefs.getString("obdAddr", null);
+        if (addr == null) {
+            chooseAdapter();
+            return;
+        }
+        prefs.edit().putBoolean("obdAuto", true).apply();
+        obd.connect(addr);
+        onCarData();
+    }
+
+    private void chooseAdapter() {
+        if (!hasBtPerms()) {
+            pendingChoose = true;
+            requestPermissions(btPerms(), 2);
+            return;
+        }
+        if (!obd.bluetoothOn()) {
+            Toast.makeText(this, "Turn on Bluetooth first", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Looking for the car adapter…", Toast.LENGTH_LONG).show();
+        obd.scan((devices, labels) -> {
+            if (isFinishing()) return;
+            if (devices.isEmpty()) {
+                Toast.makeText(this, "No adapter found. Is the car on and the adapter plugged in?", Toast.LENGTH_LONG).show();
+                return;
+            }
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("Choose your car adapter")
+                    .setItems(labels.toArray(new String[0]), (d, which) -> {
+                        String addr = devices.get(which).getAddress();
+                        prefs.edit().putString("obdAddr", addr).putBoolean("obdAuto", true).apply();
+                        obd.disconnect();
+                        obd.connect(addr);
+                        onCarData();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+        });
+    }
+
+    // ---------- Media page ----------
+
+    private Button pill(String label, int bg, int fg, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTextColor(fg);
+        b.setTag("bold");
+        styleText(b, true);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(bg);
+        g.setCornerRadius(dp(18));
+        b.setBackground(g);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private void addWeighted(LinearLayout r, View v, int hDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(hDp), 1f);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        r.addView(v, lp);
+    }
+
+    private View buildMediaPage() {
+        LinearLayout pageL = new LinearLayout(this);
+        pageL.setOrientation(LinearLayout.VERTICAL);
+        pageL.setPadding(0, dp(6), 0, dp(6));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(cardBg(cCard, 22));
+        mediaAppTv = text("", 13, cMuted, true);
+        mediaTitleTv = text("Nothing playing", 24, cInk, true);
+        mediaTitleTv.setMaxLines(2);
+        mediaArtistTv = text("", 16, cMuted, false);
+        mediaProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        mediaProgress.setMax(1000);
+        mediaProgress.setProgressTintList(ColorStateList.valueOf(cInk));
+        mediaProgress.setProgressBackgroundTintList(ColorStateList.valueOf(cTileOff));
+        card.addView(mediaAppTv);
+        card.addView(mediaTitleTv);
+        card.addView(mediaArtistTv);
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10));
+        mp.setMargins(0, dp(10), 0, dp(6));
+        card.addView(mediaProgress, mp);
+
+        LinearLayout controls = row();
+        addWeighted(controls, pill("Prev", cTileOff, cInk, v -> media.previous()), 60);
+        addWeighted(controls, pill("−15", cTileOff, cInk, v -> media.jump(-15)), 60);
+        playBtn = pill("Play", cAccent, night ? Color.parseColor("#0B1730") : Color.WHITE, v -> {
+            media.playPause();
+            handler.postDelayed(this::onMedia, 300);
+        });
+        addWeighted(controls, playBtn, 72);
+        addWeighted(controls, pill("+15", cTileOff, cInk, v -> media.jump(15)), 60);
+        addWeighted(controls, pill("Next", cTileOff, cInk, v -> media.next()), 60);
+        card.addView(controls);
+        pageL.addView(card);
+
+        mediaHintTv = text("", 13, cMuted, false);
+        mediaHintTv.setPadding(dp(8), dp(6), dp(8), dp(2));
+        pageL.addView(mediaHintTv);
+
+        LinearLayout apps = row();
+        addWeighted(apps, pill("Radio", night ? Color.parseColor("#3A2E12") : Color.parseColor("#FBF1DC"), night ? Color.parseColor("#F2C46B") : Color.parseColor("#8A5A12"), v -> openApp(MediaHelper.RADIO, "radio")), 64);
+        addWeighted(apps, pill("YouTube", night ? Color.parseColor("#3A1A1A") : Color.parseColor("#FDECEC"), night ? Color.parseColor("#FF8A8A") : Color.parseColor("#9A3030"), v -> openApp(MediaHelper.YOUTUBE, "youtube")), 64);
+        addWeighted(apps, pill("YT Music", night ? Color.parseColor("#3A1A2A") : Color.parseColor("#FBE8F1"), night ? Color.parseColor("#FF8AC0") : Color.parseColor("#9A2F62"), v -> openApp(MediaHelper.YT_MUSIC, "youtube music")), 64);
+        LinearLayout apps2 = row();
+        addWeighted(apps2, pill("Spotify", night ? Color.parseColor("#163322") : Color.parseColor("#E3F1E7"), night ? Color.parseColor("#7BD99A") : Color.parseColor("#23643A"), v -> openApp(MediaHelper.SPOTIFY, "spotify")), 64);
+        addWeighted(apps2, pill("Podcasts", night ? Color.parseColor("#24203F") : Color.parseColor("#ECEAFB"), night ? Color.parseColor("#B9A8FF") : Color.parseColor("#4A3FA0"), v -> openApp(MediaHelper.PODCASTS, "podcasts")), 64);
+        addWeighted(apps2, pill("Back to Drive", cTileOff, cInk, v -> showPage(0)), 64);
+        pageL.addView(apps);
+        pageL.addView(apps2);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(pageL);
+        pages.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        return sv;
+    }
+
+    private void openApp(String[] pkgs, String search) {
+        String msg = media.open(pkgs, search);
+        if (msg != null) Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onMedia() {
+        if (mediaTitleTv == null) return;
+        if (!hasNotificationAccess()) {
+            mediaTitleTv.setText("Media controls need access");
+            mediaArtistTv.setText("Settings › Arrows: turn on CX-30 JV Console");
+            mediaAppTv.setText("");
+            mediaHintTv.setText("");
+            return;
+        }
+        if (!media.hasSession()) {
+            media.refresh();
+        }
+        if (!media.hasSession()) {
+            mediaAppTv.setText("");
+            mediaTitleTv.setText("Nothing playing");
+            mediaArtistTv.setText("Open an app below and start a podcast or song");
+            mediaProgress.setProgress(0);
+            playBtn.setText("Play");
+        } else {
+            mediaAppTv.setText("Playing from " + media.appName());
+            String tt = media.title();
+            mediaTitleTv.setText(tt.isEmpty() ? media.appName() : tt);
+            mediaArtistTv.setText(media.artist());
+            float pr = media.progress();
+            mediaProgress.setProgress(pr < 0 ? 0 : Math.round(pr * 1000));
+            playBtn.setText(media.isPlaying() ? "Pause" : "Play");
+        }
+        mediaHintTv.setText("YouTube keeps playing in the background only with YouTube Premium. The Radio button opens a radio app; the Mazda's own FM radio can't be controlled by other apps.");
+    }
+
+    /** Rebuilds the whole screen (used when day/night changes). */
+    private void rebuild() {
+        NavListenerService.NavInfo keep = lastInfo;
+        String keyKeep = maneuverKey;
+        float sKeep = startDist, lKeep = lastDist;
+        boolean fKeep = chimedFar, nKeep = chimedNear;
+        int dirKeep = turnDir;
+        loadPalette();
+        buildUi();
+        applyOrientation(getResources().getConfiguration().orientation);
+        applyHud();
+        maneuverKey = keyKeep;
+        startDist = sKeep;
+        lastDist = lKeep;
+        chimedFar = fKeep;
+        chimedNear = nKeep;
+        turnDir = dirKeep;
+        updateLimitUi();
+        if (keep != null) showNav(keep);
+        updateLaneBar();
     }
 
     private void applyOrientation(int orientation) {
@@ -424,14 +909,23 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         super.onResume();
         hideSystemBars();
         NavListenerService.setListener(this);
+        CarData.setListener(this);
+        media.start();
         startGps();
         handler.post(ticker);
+        String addr = prefs.getString("obdAddr", null);
+        if (addr != null && prefs.getBoolean("obdAuto", false) && !obd.isWanted() && hasBtPerms() && obd.bluetoothOn()) {
+            obd.connect(addr);
+        }
+        onCarData();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         NavListenerService.setListener(null);
+        CarData.setListener(null);
+        media.stop();
         handler.removeCallbacks(ticker);
         try {
             lm.removeUpdates(this);
@@ -443,6 +937,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     protected void onDestroy() {
         super.onDestroy();
         if (tone != null) tone.release();
+        if (obd != null) obd.disconnect();
         if (tts != null) {
             tts.stop();
             tts.shutdown();
@@ -480,7 +975,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     private void applyHud() {
         frame.setScaleX(hud ? -1f : 1f);
-        frame.setBackgroundColor(hud ? Color.BLACK : DEEP);
+        frame.setBackgroundColor(hud ? Color.BLACK : cBg);
         updateModeLabels();
     }
 
@@ -492,14 +987,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     private void applyNight() {
         lastNightCheck = System.currentTimeMillis();
-        boolean night;
-        if (nightMode == 1) night = true;
-        else if (nightMode == 2) night = false;
-        else night = Double.isNaN(lastLat) ? SunTimes.isNightByClock() : SunTimes.isNight(lastLat, lastLon);
+        boolean n = computeNight();
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = night ? 0.15f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        lp.screenBrightness = n ? 0.3f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
         getWindow().setAttributes(lp);
-        root.setAlpha(night ? 0.85f : 1f);
+        if (n != night) {
+            night = n;
+            rebuild();
+        }
         updateModeLabels();
     }
 
@@ -580,7 +1075,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private void paintTurnCard(int dir) {
         int bg, ink;
         if (!easyRead) {
-            bg = BLUE;
+            bg = cSign;
             ink = Color.WHITE;
         } else if (dir < 0) {
             bg = LEFT_BG;
@@ -647,6 +1142,15 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 2) {
+            if (hasBtPerms()) {
+                if (pendingChoose) chooseAdapter();
+                else onConnectTap();
+            } else {
+                Toast.makeText(this, "Nearby devices permission is needed to talk to the car adapter", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (hasLocation()) startGps();
         else Toast.makeText(this, "Location is needed to show your speed", Toast.LENGTH_LONG).show();
     }
@@ -677,9 +1181,30 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             updateLaneBar();
         });
 
-        int v = Math.round(mph ? ms * 2.23694f : ms * 3.6f);
+        gpsKmh = ms * 3.6f;
+        showSpeed();
+    }
+
+    /** Shows car speed when the adapter is connected, otherwise GPS speed. */
+    private void showSpeed() {
+        if (speedTv == null) return;
+        float kmh;
+        int car = CarData.freshSpeedKmh();
+        if (car >= 0) kmh = car;
+        else if (lastFix > 0 && System.currentTimeMillis() - lastFix < 5000) kmh = gpsKmh;
+        else {
+            speedTv.setText("--");
+            speedTv.setTextColor(cInk);
+            if (speedDial != null) speedDial.setValue(Float.NaN);
+            if (carSpeedTv != null) carSpeedTv.setText(hasLocation() ? "Waiting for speed…" : "No speed: location is off");
+            return;
+        }
+        float shown = mph ? kmh / 1.60934f : kmh;
+        int v = Math.round(shown);
         if (v < 1) v = 0;
         speedTv.setText(String.valueOf(v));
+        if (speedDial != null) speedDial.setValue(shown);
+        if (carSpeedTv != null) carSpeedTv.setText(v + (mph ? " mph" : " km/h") + (car >= 0 ? " · from the car" : " · from GPS"));
         int threshold = effectiveAlert();
         if (v >= threshold) {
             speedTv.setTextColor(RED);
@@ -688,7 +1213,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
                 beep(ToneGenerator.TONE_PROP_NACK, 400);
             }
         } else {
-            speedTv.setTextColor(Color.WHITE);
+            speedTv.setTextColor(cInk);
             if (v < threshold - 2) alerted = false;
         }
     }
@@ -739,6 +1264,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         alert = Math.round(converted / 5f) * 5;
         prefs.edit().putInt("alert", alert).apply();
         updateLimitUi();
+        if (speedDial != null) speedDial.setScale(mph ? 120 : 200, mph ? 20 : 40, mph ? 5 : 10, -1, 1, mph ? "MPH" : "KM/H");
+        onCarData();
     }
 
     private void changeAlert(int d) {
@@ -822,7 +1349,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(10));
             boolean on = i < use.length && use[i];
-            bg.setColor(on ? lit : Color.parseColor("#1A1F29"));
+            bg.setColor(on ? lit : cTileOff);
             if (on) bg.setStroke(dp(2), Color.WHITE);
             tile.setBackground(bg);
             tile.setImageBitmap(drawArrow(LaneLogic.laneAngle(roadMarks[i], dir)));
@@ -832,7 +1359,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             laneTiles.addView(tile, tp);
         }
         laneHintTv.setText(dir < 0 ? "Use left" : dir > 0 ? "Use right" : "");
-        laneHintTv.setTextColor(dir < 0 ? Color.parseColor("#93B4FF") : dir > 0 ? RIGHT_BG : Color.WHITE);
+        laneHintTv.setTextColor(dir < 0 ? LEFT_BG : dir > 0 ? Color.parseColor("#C2610F") : cInk);
     }
 
     private NavListenerService.NavInfo lastInfo;

@@ -5,6 +5,27 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Car adapter (Bluetooth Low Energy OBD-II) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+
+    <!-- Apps the Media page can open -->
+    <queries>
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.spotify.music" />
+        <package android:name="com.clearchannel.iheartradio.controller" />
+        <package android:name="tunein.player" />
+        <package android:name="com.audacy.android" />
+        <package android:name="com.radio.fmradio" />
+        <package android:name="au.com.shiftyjelly.pocketcasts" />
+        <package android:name="com.bambuna.podcastaddict" />
+    </queries>
+
     <application
         android:label="CX-30 JV Console"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -22,7 +43,7 @@
         <service
             android:name=".NavListenerService"
             android:exported="true"
-            android:label="CX-30 JV Console turn arrows"
+            android:label="CX-30 JV Console turn arrows and media"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
