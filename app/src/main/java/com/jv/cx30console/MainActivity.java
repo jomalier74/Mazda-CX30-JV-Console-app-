@@ -396,7 +396,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         splitBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         header.addView(splitBtn);
         Button gear = button(narrow ? "\u2699" : "Settings", v -> showPage(5));
-        if (narrow) clockTv.setPadding(dp(8), 0, dp(4), 0);
+        if (narrow) clockTv.setVisibility(View.GONE);   // phone already shows the time
         gear.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
         gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, narrow ? 18 : 13);
         header.addView(gear);
@@ -2626,7 +2626,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     private void updateStatus() {
         String gps = !hasLocation() ? "Location off" : (lastFix == 0 ? "GPS searching…" : "GPS ok");
-        String nav = hasNotificationAccess() ? "Arrow access on" : "Arrow access off: Settings › Arrows";
+        String nav = hasNotificationAccess() ? "Arrow access on" : "Arrow access OFF: tap \u2699 › Turn on arrow access";
         String lim = (limitKmh > 0 ? "Limit found" : "No limit data") + " · " + (roadLanes > 0 ? roadLanes + " lanes" : "No lane data");
         statusTv.setText(gps + "  ·  " + nav + "  ·  " + lim);
     }
