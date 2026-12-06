@@ -118,6 +118,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private boolean computeNight() {
         if (nightMode == 1) return true;
         if (nightMode == 2) return false;
+        if (nightMode == 3) {
+            int ui = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            return ui == Configuration.UI_MODE_NIGHT_YES;
+        }
         return Double.isNaN(lastLat) ? SunTimes.isNightByClock() : SunTimes.isNight(lastLat, lastLon);
     }
 
@@ -143,7 +147,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private int paneAPage = 1, paneBPage = 2, activePane;
     private LinearLayout paneHost;
     private FrameLayout paneA, paneB;
-    private Button splitBtn;
+    private Button splitBtn, themeBtn;
+    private static final String[] THEME_NAMES = {"Auto at sunset", "Dark", "Light", "Follow phone"};
     private android.widget.HorizontalScrollView tabScroll;
     private int page;
     private TextView modeChip;
@@ -377,6 +382,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         header.addView(title);
         header.addView(modeChip);
         header.addView(clockTv);
+        themeBtn = button(night ? "Light" : "Dark", v -> {
+            nightMode = night ? 2 : 1;   // switch to the other one, and keep it
+            prefs.edit().putInt("night", nightMode).apply();
+            applyNight();
+        });
+        themeBtn.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
+        themeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        header.addView(themeBtn);
         splitBtn = button(split ? "Split: on" : "Split", v -> toggleSplit());
         splitBtn.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
         splitBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -539,7 +552,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         // Controls row 2: HUD, night, arrow access
         LinearLayout r2 = row();
         hudBtn = button("", v -> toggleHud());
-        nightBtn = button("", v -> cycleNight());
+        nightBtn = button("", v -> pickTheme());
         Button access = button("Arrows", v -> openNotificationAccess());
         easyBtn = button("", v -> cycleStyle());
         voiceBtn = button("", v -> toggleVoice());
@@ -2196,8 +2209,21 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         updateModeLabels();
     }
 
+    private void pickTheme() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Theme")
+                .setSingleChoiceItems(new String[]{"Auto at sunset", "Dark", "Light", "Follow phone setting"}, nightMode, (d, which) -> {
+                    nightMode = which;
+                    prefs.edit().putInt("night", nightMode).apply();
+                    d.dismiss();
+                    applyNight();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
     private void cycleNight() {
-        nightMode = (nightMode + 1) % 3;
+        nightMode = nightMode == 0 ? 3 : nightMode == 3 ? 1 : nightMode == 1 ? 2 : 0;
         prefs.edit().putInt("night", nightMode).apply();
         applyNight();
     }
@@ -2206,7 +2232,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         lastNightCheck = System.currentTimeMillis();
         boolean n = computeNight();
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = n ? 0.3f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        lp.screenBrightness = n && nightMode == 0 ? 0.3f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
         getWindow().setAttributes(lp);
         if (n != night) {
             night = n;
@@ -2217,7 +2243,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     private void updateModeLabels() {
         if (hudBtn != null) hudBtn.setText(hud ? "HUD: on" : "HUD: off");
-        if (nightBtn != null) nightBtn.setText(nightMode == 0 ? "Night: auto" : nightMode == 1 ? "Night: on" : "Night: off");
+        if (nightBtn != null) nightBtn.setText("Theme: " + THEME_NAMES[nightMode]);
+        if (themeBtn != null) themeBtn.setText(night ? "Light" : "Dark");
         if (easyBtn != null) easyBtn.setText(style == 0 ? "Style: Modern" : style == 1 ? "Style: Classic" : "Style: Easy read");
         if (voiceBtn != null) voiceBtn.setText(voiceOn ? "Voice: on" : "Voice: off");
     }
