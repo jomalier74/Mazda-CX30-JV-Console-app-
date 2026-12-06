@@ -62,7 +62,31 @@ public class NavListenerService extends NotificationListenerService {
     private static boolean isNavNotification(StatusBarNotification sbn) {
         if (sbn == null || !isNavApp(sbn.getPackageName())) return false;
         Notification n = sbn.getNotification();
-        return n != null && (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
+        if (n == null) return false;
+        boolean ongoing = (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
+        boolean navCategory = "navigation".equals(n.category);
+        return ongoing || navCategory;
+    }
+
+    // ---- Diagnostics for the arrow check in Settings ----
+    public static volatile String lastSeen = "";
+    public static volatile long lastSeenTime;
+    public static volatile int mapsCount;
+
+    private static void note(StatusBarNotification sbn, String what) {
+        try {
+            Notification n = sbn.getNotification();
+            CharSequence t = n.extras.getCharSequence(Notification.EXTRA_TITLE);
+            CharSequence x = n.extras.getCharSequence(Notification.EXTRA_TEXT);
+            boolean ongoing = (n.flags & Notification.FLAG_ONGOING_EVENT) != 0;
+            lastSeen = what + " · " + (sbn.getPackageName().equals(MAPS) ? "Google Maps" : "Waze")
+                    + " · \"" + (t == null ? "" : t) + "\" / \"" + (x == null ? "" : x) + "\""
+                    + " · ongoing: " + (ongoing ? "yes" : "no") + " · category: " + n.category
+                    + " · picture: " + (n.getLargeIcon() != null ? "yes" : "no");
+            lastSeenTime = System.currentTimeMillis();
+            mapsCount++;
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -72,6 +96,7 @@ public class NavListenerService extends NotificationListenerService {
             StatusBarNotification[] active = getActiveNotifications();
             if (active != null) {
                 for (StatusBarNotification sbn : active) {
+                    if (sbn != null && isNavApp(sbn.getPackageName())) note(sbn, isNavNotification(sbn) ? "Used" : "Skipped");
                     if (isNavNotification(sbn)) {
                         handle(sbn);
                         return;
@@ -89,6 +114,7 @@ public class NavListenerService extends NotificationListenerService {
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn != null && isNavApp(sbn.getPackageName())) note(sbn, isNavNotification(sbn) ? "Used" : "Skipped");
         if (isNavNotification(sbn)) handle(sbn);
     }
 

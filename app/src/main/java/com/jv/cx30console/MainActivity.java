@@ -208,6 +208,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             clockTv.setText(android.text.format.DateFormat.getTimeFormat(MainActivity.this).format(new java.util.Date()));
             showSpeed();
             if (isShown(4)) onMedia();
+            if (page == 5) updateCheck();
             if (isShown(7) && antique != null) updateAntique();
             if (System.currentTimeMillis() - lastNightCheck > 60000) applyNight();
             updateStatus();
@@ -563,6 +564,30 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         r2.addView(access);
         settings.addView(sectionLabel("Display and sound"));
         settings.addView(r2);
+        settings.addView(sectionLabel("Arrow check (Google Maps connection)"));
+        checkTv = text("", 14, cInk, false);
+        checkTv.setPadding(dp(14), dp(12), dp(14), dp(12));
+        checkTv.setBackground(cardBg(cCard, 16));
+        checkTv.setTextIsSelectable(true);
+        LinearLayout.LayoutParams ck = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ck.setMargins(dp(4), dp(2), dp(4), dp(4));
+        settings.addView(checkTv, ck);
+        LinearLayout rChk = row();
+        rChk.addView(button("Reconnect arrows", v -> {
+            try {
+                android.service.notification.NotificationListenerService.requestRebind(new android.content.ComponentName(this, NavListenerService.class));
+                Toast.makeText(this, "Reconnecting… if it stays off, switch arrow access off and on", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                openNotificationAccess();
+            }
+            handler.postDelayed(this::updateCheck, 1500);
+        }));
+        rChk.addView(button("Copy report", v -> {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("CX-30 arrow check", checkTv.getText()));
+            Toast.makeText(this, "Copied: paste it in the chat with Claude", Toast.LENGTH_LONG).show();
+        }));
+        settings.addView(rChk);
         settings.addView(sectionLabel("Colors and map"));
         LinearLayout rMap = row();
         rMap.addView(button("Color style: " + COLOR_THEMES[colorTheme], v -> pickColorStyle()));
@@ -2207,6 +2232,29 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         frame.setScaleX(hud ? -1f : 1f);
         frame.setBackgroundColor(hud ? Color.BLACK : cBg);
         updateModeLabels();
+    }
+
+    private TextView checkTv;
+
+    /** Plain-language status of the Google Maps connection. */
+    private void updateCheck() {
+        if (checkTv == null) return;
+        StringBuilder sb = new StringBuilder();
+        boolean access = hasNotificationAccess();
+        sb.append(access ? "1. Arrow access: ON" : "1. Arrow access: OFF  → tap Arrows above and switch on CX-30 JV Console").append("\n");
+        sb.append(NavListenerService.isConnected() ? "2. Connected to notifications: YES" : "2. Connected to notifications: NO  → tap Reconnect arrows, or switch access off and on").append("\n");
+        if (NavListenerService.mapsCount == 0) {
+            sb.append("3. Google Maps messages seen: none yet\n   → start navigation in Google Maps (phone or Android Auto), wait 10 seconds, then come back here");
+        } else {
+            long ago = (System.currentTimeMillis() - NavListenerService.lastSeenTime) / 1000;
+            sb.append("3. Google Maps messages seen: ").append(NavListenerService.mapsCount)
+                    .append(" (last ").append(ago < 60 ? ago + " s" : (ago / 60) + " min").append(" ago)\n   ")
+                    .append(NavListenerService.lastSeen);
+        }
+        sb.append("\n4. Turn on screen now: ").append(lastInfo == null ? "none" : "\"" + lastInfo.title + "\" " + lastInfo.text);
+        sb.append("\nPhone: ").append(android.os.Build.MANUFACTURER).append(" ").append(android.os.Build.MODEL)
+                .append(" · Android ").append(android.os.Build.VERSION.RELEASE).append(" · app 3.3");
+        checkTv.setText(sb.toString());
     }
 
     private void pickTheme() {
