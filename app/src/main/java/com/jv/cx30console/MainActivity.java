@@ -22,6 +22,17 @@ import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.speech.tts.TextToSpeech;
 import android.widget.FrameLayout;
+import android.graphics.Matrix;
+import android.graphics.drawable.BitmapDrawable;
+import android.view.GestureDetector;
+import android.view.MotionEvent;
+import org.osmdroid.config.Configuration;
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory;
+import org.osmdroid.util.GeoPoint;
+import org.osmdroid.views.CustomZoomButtonsController;
+import org.osmdroid.views.MapView;
+import org.osmdroid.views.overlay.Marker;
+import org.osmdroid.views.overlay.TilesOverlay;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -81,8 +92,18 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     // Pages, car data and media
     private FrameLayout pages;
-    private View[] pageViews = new View[4];
-    private final Button[] tabs = new Button[4];
+    private View[] pageViews = new View[6];   // 0 Drive, 1 Road, 2 Map, 3 Car, 4 Media, 5 Settings
+    private final Button[] tabs = new Button[5];
+    private int style;                         // 0 Modern, 1 Classic, 2 Easy read
+    private DialView classicDial;
+    private RoadView roadView, roadMini;
+    private TextView roadDistTv, roadStreetTv, roadSpeedTv, roadLimitTv, mapDistTv, mapStreetTv, mapSpeedTv;
+    private ImageView roadArrowIv, mapArrowIv;
+    private LinearLayout mapSplit;
+    private MapView mapView;
+    private Marker carMarker;
+    private float lastBearing;
+    private GestureDetector swipe;
     private int page;
     private TextView modeChip;
     private DialView speedDial, rpmDial;
@@ -140,7 +161,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         public void run() {
             clockTv.setText(android.text.format.DateFormat.getTimeFormat(MainActivity.this).format(new java.util.Date()));
             showSpeed();
-            if (page == 2) onMedia();
+            if (page == 4) onMedia();
             if (System.currentTimeMillis() - lastNightCheck > 60000) applyNight();
             updateStatus();
             handler.postDelayed(this, 1000);
@@ -156,7 +177,29 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         alert = prefs.getInt("alert", 70);
         hud = prefs.getBoolean("hud", false);
         nightMode = prefs.getInt("night", 0);
-        easyRead = prefs.getBoolean("easy", true);
+        style = prefs.getInt("style", prefs.getBoolean("easy", true) ? 2 : 0);
+        easyRead = style == 2;
+        try {
+            Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE));
+            Configuration.getInstance().setUserAgentValue(getPackageName());
+            Configuration.getInstance().setOsmdroidBasePath(new java.io.File(getFilesDir(), "osmdroid"));
+            Configuration.getInstance().setOsmdroidTileCache(new java.io.File(getCacheDir(), "osmdroid-tiles"));
+        } catch (Exception ignored) {
+        }
+        swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                if (e1 == null || e2 == null) return false;
+                float dx = e2.getX() - e1.getX(), dy = e2.getY() - e1.getY();
+                if (Math.abs(dx) > dp(90) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    int dirSign = (dx < 0 ? 1 : -1) * (hud ? -1 : 1);
+                    int next = Math.max(0, Math.min(4, (page > 4 ? 4 : page) + dirSign));
+                    if (next != page) showPage(next);
+                    return true;
+                }
+                return false;
+            }
+        });
         voiceOn = prefs.getBoolean("voice", true);
         loadFonts();
         try {
@@ -281,6 +324,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         header.addView(title);
         header.addView(modeChip);
         header.addView(clockTv);
+        Button gear = button("Settings", v -> showPage(5));
+        gear.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
+        gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        header.addView(gear);
         root.addView(header);
 
         // Lane bar: lanes on the road ahead, lanes to use lit up
@@ -326,6 +373,13 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         unitTv = text(mph ? "mph" : "km/h", 22, cMuted, false);
         unitTv.setGravity(Gravity.CENTER);
         speedStack.addView(speedTv);
+        classicDial = new DialView(this);
+        classicDial.setScale(mph ? 120 : 200, mph ? 20 : 40, mph ? 5 : 10, -1, 1, mph ? "MPH" : "KM/H");
+        classicDial.setFont(fontBold);
+        classicDial.setNight(night);
+        speedStack.addView(classicDial, new LinearLayout.LayoutParams(dp(300), dp(170)));
+        classicDial.setVisibility(style == 1 ? View.VISIBLE : View.GONE);
+        if (style == 1) speedTv.setVisibility(View.GONE);
         speedStack.addView(unitTv);
         speedCol.addView(speedStack);
 
@@ -425,7 +479,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         hudBtn = button("", v -> toggleHud());
         nightBtn = button("", v -> cycleNight());
         Button access = button("Arrows", v -> openNotificationAccess());
-        easyBtn = button("", v -> toggleEasy());
+        easyBtn = button("", v -> cycleStyle());
         voiceBtn = button("", v -> toggleVoice());
         r2.addView(easyBtn);
         r2.addView(voiceBtn);
@@ -445,9 +499,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         android.widget.ScrollView sv = new android.widget.ScrollView(this);
         sv.addView(settings);
         pages.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        pageViews[3] = sv;
-        pageViews[1] = buildCarPage();
-        pageViews[2] = buildMediaPage();
+        pageViews[5] = sv;
+        pageViews[1] = buildRoadPage();
+        pageViews[2] = buildMapPage();
+        pageViews[3] = buildCarPage();
+        pageViews[4] = buildMediaPage();
 
         statusTv = text("", 12, cMuted, false);
         statusTv.setGravity(Gravity.CENTER);
@@ -462,8 +518,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         tbb.setStroke(dp(1), cLine);
         tbb.setCornerRadius(dp(999));
         tabBar.setBackground(tbb);
-        String[] names = {"Drive", "Car", "Media", "Settings"};
-        for (int i = 0; i < 4; i++) {
+        String[] names = {"Drive", "Road", "Map", "Car", "Media"};
+        for (int i = 0; i < 5; i++) {
             final int idx = i;
             Button b = new Button(this);
             b.setText(names[i]);
@@ -513,9 +569,9 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private void showPage(int i) {
         page = i;
         prefs.edit().putInt("page", i).apply();
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 6; k++) {
             if (pageViews[k] != null) pageViews[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
-            Button b = tabs[k];
+            Button b = k < 5 ? tabs[k] : null;
             if (b == null) continue;
             GradientDrawable g = new GradientDrawable();
             g.setCornerRadius(dp(999));
@@ -523,7 +579,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             b.setBackground(g);
             b.setTextColor(k == i ? (night ? Color.parseColor("#0B1730") : Color.WHITE) : cMuted);
         }
-        if (i == 2) {
+        if (i == 1 || i == 2) updateRoad();
+        if (i == 4) {
             media.refresh();
             onMedia();
         }
@@ -861,6 +918,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     /** Rebuilds the whole screen (used when day/night changes). */
     private void rebuild() {
+        if (mapView != null) {
+            try {
+                mapView.onPause();
+                mapView.onDetach();
+            } catch (Exception ignored) {
+            }
+            mapView = null;
+        }
         NavListenerService.NavInfo keep = lastInfo;
         String keyKeep = maneuverKey;
         float sKeep = startDist, lKeep = lastDist;
@@ -879,6 +944,224 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         updateLimitUi();
         if (keep != null) showNav(keep);
         updateLaneBar();
+        if (mapView != null) mapView.onResume();
+        updateRoad();
+    }
+
+    // ---------- Road (street view style) and Map pages ----------
+
+    private LinearLayout greenSign(boolean big) {
+        LinearLayout sgn = row();
+        sgn.setPadding(dp(14), dp(10), dp(16), dp(10));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(cSign);
+        g.setStroke(dp(3), Color.WHITE);
+        g.setCornerRadius(dp(16));
+        sgn.setBackground(g);
+        return sgn;
+    }
+
+    private LinearLayout speedBadge(boolean forMap) {
+        LinearLayout b = row();
+        b.setPadding(dp(12), dp(8), dp(12), dp(8));
+        b.setBackground(cardBg(cCard, 16));
+        TextView sp = text("--", 30, cInk, true);
+        TextView un = text(mph ? " mph" : " km/h", 13, cMuted, false);
+        TextView lim = text("", 18, Color.BLACK, true);
+        lim.setPadding(dp(8), dp(2), dp(8), dp(2));
+        GradientDrawable lg = new GradientDrawable();
+        lg.setColor(Color.WHITE);
+        lg.setStroke(dp(3), Color.BLACK);
+        lg.setCornerRadius(dp(8));
+        lim.setBackground(lg);
+        b.addView(sp);
+        b.addView(un);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        llp.setMargins(dp(10), 0, 0, 0);
+        b.addView(lim, llp);
+        if (forMap) {
+            mapSpeedTv = sp;
+        } else {
+            roadSpeedTv = sp;
+            roadLimitTv = lim;
+        }
+        lim.setTag("limit");
+        if (forMap) mapLimitTv = lim;
+        return b;
+    }
+
+    private TextView mapLimitTv;
+
+    private View buildRoadPage() {
+        FrameLayout f = new FrameLayout(this);
+        roadView = new RoadView(this);
+        f.addView(roadView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout sgn = greenSign(true);
+        roadArrowIv = new ImageView(this);
+        roadArrowIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        sgn.addView(roadArrowIv, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        LinearLayout tx = new LinearLayout(this);
+        tx.setOrientation(LinearLayout.VERTICAL);
+        tx.setPadding(dp(12), 0, 0, 0);
+        roadDistTv = text("", 34, Color.WHITE, true);
+        roadStreetTv = text("", 17, Color.WHITE, false);
+        roadStreetTv.setMaxLines(2);
+        tx.addView(roadDistTv);
+        tx.addView(roadStreetTv);
+        sgn.addView(tx, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        slp.setMargins(dp(10), dp(10), dp(10), 0);
+        f.addView(sgn, slp);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+        blp.setMargins(dp(10), 0, 0, dp(10));
+        f.addView(speedBadge(false), blp);
+        pages.addView(f, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        return f;
+    }
+
+    private View buildMapPage() {
+        mapSplit = new LinearLayout(this);
+        roadMini = new RoadView(this);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        rlp.setMargins(0, 0, dp(8), 0);
+        mapSplit.addView(roadMini, rlp);
+
+        FrameLayout mf = new FrameLayout(this);
+        try {
+            mapView = new MapView(this);
+            mapView.setTileSource(TileSourceFactory.MAPNIK);
+            mapView.setMultiTouchControls(true);
+            mapView.getZoomController().setVisibility(CustomZoomButtonsController.Visibility.NEVER);
+            mapView.getController().setZoom(17.0);
+            mapView.getController().setCenter(new GeoPoint(Double.isNaN(lastLat) ? 40.7128 : lastLat, Double.isNaN(lastLon) ? -74.006 : lastLon));
+            if (night) mapView.getOverlayManager().getTilesOverlay().setColorFilter(TilesOverlay.INVERTED_COLORS);
+            carMarker = new Marker(mapView);
+            carMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER);
+            carMarker.setInfoWindow(null);
+            carMarker.setIcon(new BitmapDrawable(getResources(), carIcon(0)));
+            carMarker.setPosition(new GeoPoint(Double.isNaN(lastLat) ? 40.7128 : lastLat, Double.isNaN(lastLon) ? -74.006 : lastLon));
+            mapView.getOverlays().add(carMarker);
+            mf.addView(mapView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        } catch (Exception e) {
+            mapView = null;
+            TextView err = text("Map couldn't start on this device", 16, cMuted, false);
+            err.setGravity(Gravity.CENTER);
+            mf.addView(err, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+        LinearLayout sgn = greenSign(false);
+        mapArrowIv = new ImageView(this);
+        mapArrowIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        sgn.addView(mapArrowIv, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout tx = new LinearLayout(this);
+        tx.setOrientation(LinearLayout.VERTICAL);
+        tx.setPadding(dp(10), 0, 0, 0);
+        mapDistTv = text("", 26, Color.WHITE, true);
+        mapStreetTv = text("", 15, Color.WHITE, false);
+        mapStreetTv.setMaxLines(1);
+        tx.addView(mapDistTv);
+        tx.addView(mapStreetTv);
+        sgn.addView(tx, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        slp.setMargins(dp(10), dp(10), dp(10), 0);
+        mf.addView(sgn, slp);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+        blp.setMargins(dp(10), 0, 0, dp(10));
+        mf.addView(speedBadge(true), blp);
+        TextView credit = text("© OpenStreetMap contributors", 11, Color.parseColor("#444444"), false);
+        credit.setBackgroundColor(Color.parseColor("#CCFFFFFF"));
+        credit.setPadding(dp(4), dp(1), dp(4), dp(1));
+        mf.addView(credit, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END));
+        mapSplit.addView(mf, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        pages.addView(mapSplit, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        return mapSplit;
+    }
+
+    /** Blue dot with a white arrow pointing the way you drive. */
+    private Bitmap carIcon(float bearing) {
+        int s = dp(44);
+        Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        pt.setColor(Color.parseColor("#331F6FD1"));
+        c.drawCircle(s / 2f, s / 2f, s / 2f, pt);
+        pt.setColor(Color.parseColor("#1F6FD1"));
+        c.drawCircle(s / 2f, s / 2f, s * 0.32f, pt);
+        pt.setColor(Color.WHITE);
+        pt.setStyle(Paint.Style.STROKE);
+        pt.setStrokeWidth(dp(2));
+        c.drawCircle(s / 2f, s / 2f, s * 0.32f, pt);
+        pt.setStyle(Paint.Style.FILL);
+        Matrix m = new Matrix();
+        m.setRotate(bearing, s / 2f, s / 2f);
+        Path ap = new Path();
+        ap.moveTo(s / 2f, s * 0.24f);
+        ap.lineTo(s * 0.66f, s * 0.64f);
+        ap.lineTo(s / 2f, s * 0.56f);
+        ap.lineTo(s * 0.34f, s * 0.64f);
+        ap.close();
+        ap.transform(m);
+        c.drawPath(ap, pt);
+        return b;
+    }
+
+    private void fillSign(TextView distV, TextView streetV, ImageView arrowV) {
+        if (distV == null) return;
+        NavListenerService.NavInfo info = lastInfo;
+        if (info == null) {
+            distV.setText("No route");
+            streetV.setText("Start navigation in Google Maps");
+            arrowV.setImageBitmap(drawArrow(0));
+            arrowV.setColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN);
+            return;
+        }
+        distV.setText(info.title.isEmpty() ? "Navigating" : info.title);
+        streetV.setText(info.text);
+        if (info.icon != null) arrowV.setImageBitmap(info.icon);
+        else arrowV.setImageBitmap(drawArrow(guessAngle(info.title + " " + info.text)));
+        arrowV.setColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN);
+    }
+
+    /** Refreshes the road drawing, signs and speed badges on the Road and Map pages. */
+    private void updateRoad() {
+        if (roadView == null) return;
+        boolean navigating = lastInfo != null && lastDist >= 0;
+        int dir = lastInfo != null ? turnDir : 0;
+        boolean[] use = roadLanes > 0 && roadMarks.length == roadLanes ? LaneLogic.recommend(roadMarks, navigating && lastDist < 1600 ? dir : 0) : null;
+        float d = navigating ? lastDist : -1;
+        roadView.setState(roadLanes, use, dir, d, night);
+        if (roadMini != null) roadMini.setState(roadLanes, use, dir, d, night);
+        fillSign(roadDistTv, roadStreetTv, roadArrowIv);
+        fillSign(mapDistTv, mapStreetTv, mapArrowIv);
+        String sp = speedTv != null ? speedTv.getText().toString() : "--";
+        if (roadSpeedTv != null) roadSpeedTv.setText(sp);
+        if (mapSpeedTv != null) mapSpeedTv.setText(sp);
+        int lim = limitInUnits();
+        String limS = lim > 0 ? "LIMIT " + (mph ? Math.round(lim / 5f) * 5 : lim) : "";
+        if (roadLimitTv != null) {
+            roadLimitTv.setText(limS);
+            roadLimitTv.setVisibility(lim > 0 ? View.VISIBLE : View.GONE);
+        }
+        if (mapLimitTv != null) {
+            mapLimitTv.setText(limS);
+            mapLimitTv.setVisibility(lim > 0 ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void updateMap(Location l) {
+        if (mapView == null || carMarker == null) return;
+        GeoPoint gp = new GeoPoint(l.getLatitude(), l.getLongitude());
+        carMarker.setPosition(gp);
+        if (l.hasBearing() && l.getSpeed() > 2) lastBearing = l.getBearing();
+        carMarker.setIcon(new BitmapDrawable(getResources(), carIcon(lastBearing)));
+        if (page == 2) mapView.getController().animateTo(gp);
+        else mapView.getController().setCenter(gp);
+        mapView.invalidate();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (swipe != null && page != 2) swipe.onTouchEvent(ev);
+        return super.dispatchTouchEvent(ev);
     }
 
     private void applyOrientation(int orientation) {
@@ -896,6 +1179,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         }
         speedCol.setLayoutParams(sp);
         turnBox.setLayoutParams(tp);
+        if (mapSplit != null) {
+            mapSplit.setOrientation(LinearLayout.HORIZONTAL);
+            if (roadMini != null) roadMini.setVisibility(land ? View.VISIBLE : View.GONE);
+        }
     }
 
     @Override
@@ -911,6 +1198,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         NavListenerService.setListener(this);
         CarData.setListener(this);
         media.start();
+        if (mapView != null) mapView.onResume();
         startGps();
         handler.post(ticker);
         String addr = prefs.getString("obdAddr", null);
@@ -926,6 +1214,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         NavListenerService.setListener(null);
         CarData.setListener(null);
         media.stop();
+        if (mapView != null) mapView.onPause();
         handler.removeCallbacks(ticker);
         try {
             lm.removeUpdates(this);
@@ -1001,8 +1290,16 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private void updateModeLabels() {
         if (hudBtn != null) hudBtn.setText(hud ? "HUD: on" : "HUD: off");
         if (nightBtn != null) nightBtn.setText(nightMode == 0 ? "Night: auto" : nightMode == 1 ? "Night: on" : "Night: off");
-        if (easyBtn != null) easyBtn.setText(easyRead ? "Easy: on" : "Easy: off");
+        if (easyBtn != null) easyBtn.setText(style == 0 ? "Style: Modern" : style == 1 ? "Style: Classic" : "Style: Easy read");
         if (voiceBtn != null) voiceBtn.setText(voiceOn ? "Voice: on" : "Voice: off");
+    }
+
+    private void cycleStyle() {
+        style = (style + 1) % 3;
+        easyRead = style == 2;
+        prefs.edit().putInt("style", style).putBoolean("easy", easyRead).apply();
+        Toast.makeText(this, style == 0 ? "Modern style" : style == 1 ? "Classic style" : "Easy-read style", Toast.LENGTH_SHORT).show();
+        rebuild();
     }
 
     private void toggleEasy() {
@@ -1170,6 +1467,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         boolean firstFix = Double.isNaN(lastLat);
         lastLat = l.getLatitude();
         lastLon = l.getLongitude();
+        updateMap(l);
         if (firstFix) applyNight();
 
         double heading = l.hasBearing() && l.getSpeed() > 2 ? l.getBearing() : Double.NaN;
@@ -1196,6 +1494,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             speedTv.setText("--");
             speedTv.setTextColor(cInk);
             if (speedDial != null) speedDial.setValue(Float.NaN);
+            if (classicDial != null) classicDial.setValue(Float.NaN);
             if (carSpeedTv != null) carSpeedTv.setText(hasLocation() ? "Waiting for speed…" : "No speed: location is off");
             return;
         }
@@ -1204,6 +1503,9 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         if (v < 1) v = 0;
         speedTv.setText(String.valueOf(v));
         if (speedDial != null) speedDial.setValue(shown);
+        if (classicDial != null) classicDial.setValue(shown);
+        if (roadSpeedTv != null) roadSpeedTv.setText(String.valueOf(v));
+        if (mapSpeedTv != null) mapSpeedTv.setText(String.valueOf(v));
         if (carSpeedTv != null) carSpeedTv.setText(v + (mph ? " mph" : " km/h") + (car >= 0 ? " · from the car" : " · from GPS"));
         int threshold = effectiveAlert();
         if (v >= threshold) {
@@ -1265,6 +1567,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         prefs.edit().putInt("alert", alert).apply();
         updateLimitUi();
         if (speedDial != null) speedDial.setScale(mph ? 120 : 200, mph ? 20 : 40, mph ? 5 : 10, -1, 1, mph ? "MPH" : "KM/H");
+        if (classicDial != null) classicDial.setScale(mph ? 120 : 200, mph ? 20 : 40, mph ? 5 : 10, -1, 1, mph ? "MPH" : "KM/H");
         onCarData();
     }
 
@@ -1329,6 +1632,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     /** Draws one tile per lane; lanes for the next turn get the turn color. */
     private void updateLaneBar() {
+        updateRoad();
         if (laneBar == null) return;
         if (roadLanes <= 0) {
             laneBar.setVisibility(View.GONE);
@@ -1414,6 +1718,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         if (startDist > 0) progress.setProgress(Math.round(Math.max(0f, Math.min(1f, 1f - d / startDist)) * 1000));
         setBars(d);
         setGlow(turnDir, d <= 60 ? 1f : d <= 402 ? 0.6f : 0f);
+        updateRoad();
 
         String street = info.text.isEmpty() ? "" : ", " + info.text;
         if (!chimedFar && d <= 402 && startDist > 480) { // about 1/4 mile out

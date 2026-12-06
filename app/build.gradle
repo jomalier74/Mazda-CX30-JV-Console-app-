@@ -10,8 +10,8 @@ android {
         applicationId 'com.jv.cx30console'
         minSdk 26
         targetSdk 34
-        versionCode 5
-        versionName '2.0'
+        versionCode 6
+        versionName '2.1'
     }
 
     // Fixed key so each new build installs over the old one.
@@ -34,4 +34,9 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    // Free OpenStreetMap map view
+    implementation 'org.osmdroid:osmdroid-android:6.1.18'
 }
