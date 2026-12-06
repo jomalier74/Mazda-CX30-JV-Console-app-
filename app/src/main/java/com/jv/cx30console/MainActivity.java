@@ -406,10 +406,18 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         splitBtn.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
         splitBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         header.addView(splitBtn);
-        Button gear = button(narrow ? "\u2699" : "Settings", v -> showPage(5));
+        mirrorBtn = button("HUD off", v -> toggleHud());
+        mirrorBtn.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
+        mirrorBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        mirrorBtn.setVisibility(hud ? View.VISIBLE : View.GONE);
+        header.addView(mirrorBtn);
+        Button gear = button("\u2699", v -> showPage(5));
+        gear.setMinWidth(0);
+        gear.setMinimumWidth(0);
+        gear.setPadding(dp(12), 0, dp(12), 0);
         if (narrow) clockTv.setVisibility(View.GONE);   // phone already shows the time
         gear.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40)));
-        gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, narrow ? 18 : 13);
+        gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         header.addView(gear);
         root.addView(header);
 
@@ -713,6 +721,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         }
         page = split ? (activePane == 0 ? paneAPage : paneBPage) : i;
         if (split && i == 5) page = 5;
+        applyHud();
         if (!split) prefs.edit().putInt("page", i).apply();
         arrangePanes();
         if (isShown(1) || isShown(2)) updateRoad();
@@ -2254,9 +2263,19 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         if (hud) Toast.makeText(this, "HUD mode: lay the phone flat under the windshield", Toast.LENGTH_LONG).show();
     }
 
+    private Button mirrorBtn;
+
+    /** HUD: only the driving screens are mirrored; header, tabs, status and Settings stay readable. */
     private void applyHud() {
-        frame.setScaleX(hud ? -1f : 1f);
+        boolean m = hud && page != 5;
+        frame.setScaleX(1f);
+        if (paneHost != null) paneHost.setScaleX(m ? -1f : 1f);
+        if (laneBar != null) laneBar.setScaleX(m ? -1f : 1f);
         frame.setBackgroundColor(hud ? Color.BLACK : cBg);
+        if (mirrorBtn != null) {
+            mirrorBtn.setVisibility(hud ? View.VISIBLE : View.GONE);
+            mirrorBtn.setText("HUD off");
+        }
         updateModeLabels();
     }
 
