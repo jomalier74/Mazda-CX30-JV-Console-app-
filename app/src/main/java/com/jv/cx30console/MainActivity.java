@@ -28,6 +28,7 @@ import android.view.GestureDetector;
 import android.view.MotionEvent;
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory;
 import org.osmdroid.tileprovider.tilesource.ITileSource;
+import org.osmdroid.tileprovider.tilesource.XYTileSource;
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.CustomZoomButtonsController;
 import org.osmdroid.views.MapView;
@@ -189,7 +190,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         split = prefs.getBoolean("split", false);
         paneAPage = prefs.getInt("paneA", 1);
         paneBPage = prefs.getInt("paneB", 2);
-        mapType = prefs.getInt("mapType", 1);
+        mapType = prefs.getInt("mapStyle", 1);
         easyRead = style == 2;
         try {
             org.osmdroid.config.Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE));
@@ -512,6 +513,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         r2.addView(access);
         settings.addView(sectionLabel("Display and sound"));
         settings.addView(r2);
+        settings.addView(sectionLabel("Map"));
+        LinearLayout rMap = row();
+        rMap.addView(button("Map style", v -> pickMapStyle()));
+        settings.addView(rMap);
         settings.addView(sectionLabel("Car adapter"));
         LinearLayout r3 = row();
         r3.addView(button("Choose adapter", v -> chooseAdapter()));
@@ -1193,20 +1198,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         });
         viewBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         ctl.addView(viewBtn);
-        typeBtn = mapButton(MAP_TYPES[mapType], v -> {
-            mapType = (mapType + 1) % MAP_TYPES.length;
-            prefs.edit().putInt("mapType", mapType).apply();
-            typeBtn.setText(MAP_TYPES[mapType]);
-            applyMapType();
-            Toast.makeText(this, "Map: " + MAP_TYPES[mapType], Toast.LENGTH_SHORT).show();
-        });
+        typeBtn = mapButton(shortStyle(), v -> pickMapStyle());
         typeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         ctl.addView(typeBtn);
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
         clp.setMargins(0, dp(70), dp(10), 0);
         mf.addView(ctl, clp);
 
-        TextView credit = text("© OpenStreetMap contributors", 11, Color.parseColor("#444444"), false);
+        TextView credit = text("© OpenStreetMap contributors · USGS", 11, Color.parseColor("#444444"), false);
         credit.setBackgroundColor(Color.parseColor("#CCFFFFFF"));
         credit.setPadding(dp(4), dp(1), dp(4), dp(1));
         mf.addView(credit, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END));
@@ -1218,40 +1217,94 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private boolean headingUp;
     private Button viewBtn, typeBtn;
     private int mapType;
-    private static final String[] MAP_TYPES = {"Standard", "Clean", "Dark", "Terrain", "Satellite"};
+    private static final String[] MAP_TYPES = {"Standard", "Clean", "Mono", "Vintage", "High contrast",
+            "Dark", "Night blue", "Humanitarian", "Terrain", "Satellite (US)", "US Topo"};
 
     private static ITileSource tileSource(int type) {
         switch (type) {
-            case 3:
+            case 7:
+                return new XYTileSource("OSM-HOT", 1, 19, 256, ".png",
+                        new String[]{"https://a.tile.openstreetmap.fr/hot/", "https://b.tile.openstreetmap.fr/hot/", "https://c.tile.openstreetmap.fr/hot/"},
+                        "© OpenStreetMap contributors, tiles OSM France");
+            case 8:
                 return TileSourceFactory.OpenTopo;
-            case 4:
+            case 9:
                 return TileSourceFactory.USGS_SAT;
+            case 10:
+                return TileSourceFactory.USGS_TOPO;
             default:
-                return TileSourceFactory.MAPNIK;   // Standard, Clean and Dark all use free OpenStreetMap
+                return TileSourceFactory.MAPNIK;   // the free OpenStreetMap map, restyled below
         }
+    }
+
+    private static android.graphics.ColorMatrix darkMatrix(float r, float g, float b) {
+        android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix(new float[]{
+                -0.85f * r, 0, 0, 0, 230 * r, 0, -0.85f * g, 0, 0, 230 * g, 0, 0, -0.80f * b, 0, 235 * b, 0, 0, 0, 1, 0});
+        android.graphics.ColorMatrix sat = new android.graphics.ColorMatrix();
+        sat.setSaturation(0.35f);
+        cm.postConcat(sat);
+        return cm;
+    }
+
+    /** Color treatment for each style (null = the map's own colors). */
+    private android.graphics.ColorMatrix styleMatrix(int type) {
+        boolean dimAtNight = night && type != 5 && type != 6 && type != 9 && type != 10;
+        if (type == 5 || dimAtNight) return darkMatrix(1f, 1f, 1f);
+        android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+        switch (type) {
+            case 1: { // Clean
+                cm.setSaturation(0.55f);
+                cm.postConcat(new android.graphics.ColorMatrix(new float[]{
+                        0.92f, 0, 0, 0, 18, 0, 0.92f, 0, 0, 18, 0, 0, 0.92f, 0, 20, 0, 0, 0, 1, 0}));
+                return cm;
+            }
+            case 2: { // Mono
+                cm.setSaturation(0f);
+                cm.postConcat(new android.graphics.ColorMatrix(new float[]{
+                        1.05f, 0, 0, 0, 6, 0, 1.05f, 0, 0, 6, 0, 0, 1.05f, 0, 6, 0, 0, 0, 1, 0}));
+                return cm;
+            }
+            case 3: // Vintage sepia
+                return new android.graphics.ColorMatrix(new float[]{
+                        0.393f, 0.769f, 0.189f, 0, 0, 0.349f, 0.686f, 0.168f, 0, 0, 0.272f, 0.534f, 0.131f, 0, 0, 0, 0, 0, 1, 0});
+            case 4: { // High contrast
+                cm.setSaturation(1.35f);
+                cm.postConcat(new android.graphics.ColorMatrix(new float[]{
+                        1.3f, 0, 0, 0, -40, 0, 1.3f, 0, 0, -40, 0, 0, 1.3f, 0, -40, 0, 0, 0, 1, 0}));
+                return cm;
+            }
+            case 6: // Night blue
+                return darkMatrix(0.55f, 0.72f, 1.0f);
+            default:
+                return null;
+        }
+    }
+
+    private void pickMapStyle() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Map style")
+                .setSingleChoiceItems(MAP_TYPES, mapType, (d, which) -> {
+                    mapType = which;
+                    prefs.edit().putInt("mapStyle", mapType).apply();
+                    if (typeBtn != null) typeBtn.setText(shortStyle());
+                    applyMapType();
+                    d.dismiss();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private String shortStyle() {
+        String n = MAP_TYPES[mapType];
+        return n.length() > 9 ? n.split(" ")[0] : n;
     }
 
     /** Sets the chosen map type; Standard and Clean are dimmed at night. */
     private void applyMapType() {
         if (mapView == null) return;
+        if (mapType < 0 || mapType >= MAP_TYPES.length) mapType = 1;
         mapView.setTileSource(tileSource(mapType));
-        android.graphics.ColorMatrix cm = null;
-        boolean dark = mapType == 2 || (night && (mapType == 0 || mapType == 1 || mapType == 3));
-        if (dark) {
-            // invert, then soften so roads read light-grey on a dark background
-            cm = new android.graphics.ColorMatrix(new float[]{
-                    -0.85f, 0, 0, 0, 230, 0, -0.85f, 0, 0, 230, 0, 0, -0.80f, 0, 235, 0, 0, 0, 1, 0});
-            android.graphics.ColorMatrix sat = new android.graphics.ColorMatrix();
-            sat.setSaturation(0.35f);
-            cm.postConcat(sat);
-        } else if (mapType == 1) {
-            // Clean: softer, calmer colors like the design
-            cm = new android.graphics.ColorMatrix();
-            cm.setSaturation(0.55f);
-            android.graphics.ColorMatrix lift = new android.graphics.ColorMatrix(new float[]{
-                    0.92f, 0, 0, 0, 18, 0, 0.92f, 0, 0, 18, 0, 0, 0.92f, 0, 20, 0, 0, 0, 1, 0});
-            cm.postConcat(lift);
-        }
+        android.graphics.ColorMatrix cm = styleMatrix(mapType);
         mapView.getOverlayManager().getTilesOverlay().setColorFilter(cm == null ? null : new android.graphics.ColorMatrixColorFilter(cm));
         mapView.invalidate();
     }
