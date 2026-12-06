@@ -26,7 +26,6 @@ import android.graphics.Matrix;
 import android.graphics.drawable.BitmapDrawable;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
-import org.osmdroid.config.Configuration;
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory;
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.CustomZoomButtonsController;
@@ -180,10 +179,10 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         style = prefs.getInt("style", prefs.getBoolean("easy", true) ? 2 : 0);
         easyRead = style == 2;
         try {
-            Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE));
-            Configuration.getInstance().setUserAgentValue(getPackageName());
-            Configuration.getInstance().setOsmdroidBasePath(new java.io.File(getFilesDir(), "osmdroid"));
-            Configuration.getInstance().setOsmdroidTileCache(new java.io.File(getCacheDir(), "osmdroid-tiles"));
+            org.osmdroid.config.Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE));
+            org.osmdroid.config.Configuration.getInstance().setUserAgentValue(getPackageName());
+            org.osmdroid.config.Configuration.getInstance().setOsmdroidBasePath(new java.io.File(getFilesDir(), "osmdroid"));
+            org.osmdroid.config.Configuration.getInstance().setOsmdroidTileCache(new java.io.File(getCacheDir(), "osmdroid-tiles"));
         } catch (Exception ignored) {
         }
         swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
@@ -1034,7 +1033,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             mapView.getZoomController().setVisibility(CustomZoomButtonsController.Visibility.NEVER);
             mapView.getController().setZoom(17.0);
             mapView.getController().setCenter(new GeoPoint(Double.isNaN(lastLat) ? 40.7128 : lastLat, Double.isNaN(lastLon) ? -74.006 : lastLon));
-            if (night) mapView.getOverlayManager().getTilesOverlay().setColorFilter(TilesOverlay.INVERTED_COLORS);
+            if (night) {
+                android.graphics.ColorMatrix inv = new android.graphics.ColorMatrix(new float[]{
+                        -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0});
+                mapView.getOverlayManager().getTilesOverlay().setColorFilter(new android.graphics.ColorMatrixColorFilter(inv));
+            }
             carMarker = new Marker(mapView);
             carMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER);
             carMarker.setInfoWindow(null);
