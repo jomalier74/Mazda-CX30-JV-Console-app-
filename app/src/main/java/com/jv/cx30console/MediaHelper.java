@@ -96,7 +96,19 @@ public class MediaHelper {
         }
     }
 
+    private boolean picking;
+
     private void pick(List<MediaController> list) {
+        if (picking) return;
+        picking = true;
+        try {
+            pickInner(list);
+        } finally {
+            picking = false;
+        }
+    }
+
+    private void pickInner(List<MediaController> list) {
         MediaController best = null;
         if (list != null) {
             for (MediaController m : list) {

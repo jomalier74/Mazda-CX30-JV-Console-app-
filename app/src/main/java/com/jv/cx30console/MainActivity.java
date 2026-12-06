@@ -221,6 +221,17 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences("cx30", MODE_PRIVATE);
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                e.printStackTrace(new java.io.PrintWriter(sw));
+                String tr = sw.toString();
+                if (tr.length() > 1500) tr = tr.substring(0, 1500);
+                prefs.edit().putString("lastCrash", new java.util.Date() + "\n" + tr).commit();
+            } catch (Throwable ignored) { }
+            if (prev != null) prev.uncaughtException(t, e);
+        });
         mph = prefs.getBoolean("mph", true);
         alert = prefs.getInt("alert", 70);
         hud = prefs.getBoolean("hud", false);
@@ -1101,9 +1112,6 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             mediaAppTv.setText("");
             mediaHintTv.setText("");
             return;
-        }
-        if (!media.hasSession()) {
-            media.refresh();
         }
         if (!media.hasSession()) {
             mediaAppTv.setText("");
@@ -2258,6 +2266,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
                     .append(NavListenerService.lastSeen);
         }
         sb.append("\n4. Turn on screen now: ").append(lastInfo == null ? "none" : "\"" + lastInfo.title + "\" " + lastInfo.text);
+        String crash = prefs.getString("lastCrash", "");
+        if (!crash.isEmpty()) sb.append("\nLast crash: ").append(crash).append("\n");
         sb.append("\nPhone: ").append(android.os.Build.MANUFACTURER).append(" ").append(android.os.Build.MODEL)
                 .append(" · Android ").append(android.os.Build.VERSION.RELEASE).append(" · app 3.3");
         checkTv.setText(sb.toString());
