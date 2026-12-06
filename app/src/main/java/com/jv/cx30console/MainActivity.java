@@ -1357,20 +1357,24 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private final android.hardware.SensorEventListener tiltListener = new android.hardware.SensorEventListener() {
         @Override
         public void onSensorChanged(android.hardware.SensorEvent e) {
-            for (int i = 0; i < 3; i++) grav[i] = grav[i] * 0.9f + e.values[i] * 0.1f;
-            float x = grav[0], y = grav[1], z = grav[2], sx, sy;
-            @SuppressWarnings("deprecation")
-            int rot = getWindowManager().getDefaultDisplay().getRotation();
-            switch (rot) {
-                case android.view.Surface.ROTATION_90: sx = -y; sy = x; break;
-                case android.view.Surface.ROTATION_180: sx = -x; sy = -y; break;
-                case android.view.Surface.ROTATION_270: sx = y; sy = -x; break;
-                default: sx = x; sy = y; break;
-            }
-            float pitch = (float) Math.toDegrees(Math.atan2(z, sy));
-            float roll = (float) Math.toDegrees(Math.atan2(sx, sy));
-            pitchDeg = pitch - prefs.getFloat("pitch0", 0f);
-            rollDeg = roll - prefs.getFloat("roll0", 0f);
+            if (grav[0] == 0 && grav[1] == 0 && grav[2] == 0) System.arraycopy(e.values, 0, grav, 0, 3);
+            else for (int i = 0; i < 3; i++) grav[i] = grav[i] * 0.94f + e.values[i] * 0.06f;
+            float[] g = screenGravity();
+            float n = (float) Math.sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+            if (n < 5) return;
+            // First reading after install: treat the mount position as level.
+            if (!prefs.getBoolean("levelSet", false) && System.currentTimeMillis() - tiltStart > 3000) saveLevel(false);
+            if (!prefs.getBoolean("levelSet", false)) return;
+            float g0x = prefs.getFloat("g0x", 0f), g0y = prefs.getFloat("g0y", 9.8f), g0z = prefs.getFloat("g0z", 0f);
+            float n0 = (float) Math.sqrt(g0x * g0x + g0y * g0y + g0z * g0z);
+            // Pitch: turn around the screen's left-right axis (works for any mount angle).
+            float p = (float) Math.toDegrees(Math.atan2(g[2], g[1]) - Math.atan2(g0z, g0y));
+            if (p > 180) p -= 360;
+            if (p < -180) p += 360;
+            // Roll: how much "up" moved sideways; positive = right side lower.
+            float r = (float) Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, g0x / n0))) - Math.asin(Math.max(-1, Math.min(1, g[0] / n))));
+            pitchDeg = Math.max(-45, Math.min(45, p));
+            rollDeg = Math.max(-45, Math.min(45, r));
             long now = System.currentTimeMillis();
             if (now - lastTiltUi > 250 && isShown(9)) {
                 lastTiltUi = now;
@@ -1418,12 +1422,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         cars.addView(c1, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         cars.addView(c2, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         tilt.addView(cars);
-        Button level = button("Set level (park on flat ground first)", v -> {
-            float x = grav[0], y = grav[1], z = grav[2];
-            prefs.edit().putFloat("pitch0", (pitchDeg + prefs.getFloat("pitch0", 0f)))
-                    .putFloat("roll0", (rollDeg + prefs.getFloat("roll0", 0f))).apply();
-            Toast.makeText(this, "Level saved", Toast.LENGTH_SHORT).show();
-        });
+        Button level = button("Set level (park on flat ground first)", v -> saveLevel(true));
         level.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
         tilt.addView(level);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1454,6 +1453,31 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             a.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
             b.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.1f));
         }
+    }
+
+    private long tiltStart = System.currentTimeMillis();
+
+    /** Gravity in screen directions: x to the right, y up the screen, z toward the driver. */
+    private float[] screenGravity() {
+        float x = grav[0], y = grav[1], z = grav[2], sx, sy;
+        @SuppressWarnings("deprecation")
+        int rot = getWindowManager().getDefaultDisplay().getRotation();
+        switch (rot) {
+            case android.view.Surface.ROTATION_90: sx = -y; sy = x; break;
+            case android.view.Surface.ROTATION_180: sx = -x; sy = -y; break;
+            case android.view.Surface.ROTATION_270: sx = y; sy = -x; break;
+            default: sx = x; sy = y; break;
+        }
+        return new float[]{sx, sy, z};
+    }
+
+    private void saveLevel(boolean announce) {
+        float[] g = screenGravity();
+        prefs.edit().putFloat("g0x", g[0]).putFloat("g0y", g[1]).putFloat("g0z", g[2]).putBoolean("levelSet", true).apply();
+        pitchDeg = 0;
+        rollDeg = 0;
+        updateTiltUi();
+        if (announce) Toast.makeText(this, "Level saved for this mount position", Toast.LENGTH_SHORT).show();
     }
 
     private void updateTiltUi() {
@@ -2094,6 +2118,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         try {
             sensors = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
             android.hardware.Sensor acc = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
+            tiltStart = System.currentTimeMillis();
             if (acc != null) sensors.registerListener(tiltListener, acc, android.hardware.SensorManager.SENSOR_DELAY_UI);
         } catch (Exception ignored) {
         }
