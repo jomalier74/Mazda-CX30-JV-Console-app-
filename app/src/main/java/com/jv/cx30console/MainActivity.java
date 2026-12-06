@@ -50,6 +50,8 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1834,13 +1836,34 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             mapView.getController().setCenter(new GeoPoint(Double.isNaN(lastLat) ? 40.7128 : lastLat, Double.isNaN(lastLon) ? -74.006 : lastLon));
 
             trailLine = new Polyline(mapView);
-            trailLine.getOutlinePaint().setColor(night ? Color.parseColor("#6EA8FE") : Color.parseColor("#1F6FD1"));
+            trailLine.getOutlinePaint().setColor(Color.parseColor("#F5C400"));   // yellow: where you have already driven
             trailLine.getOutlinePaint().setStrokeWidth(dp(7));
             trailLine.getOutlinePaint().setStrokeCap(Paint.Cap.ROUND);
             trailLine.getOutlinePaint().setStrokeJoin(Paint.Join.ROUND);
             trailLine.setPoints(new java.util.ArrayList<>(trail));
             trailLine.setInfoWindow(null);
+            routeEdge = new Polyline(mapView);
+            routeEdge.getOutlinePaint().setColor(night ? Color.parseColor("#0B2A5C") : Color.WHITE);
+            routeEdge.getOutlinePaint().setStrokeWidth(dp(11));
+            routeEdge.getOutlinePaint().setStrokeCap(Paint.Cap.ROUND);
+            routeEdge.getOutlinePaint().setStrokeJoin(Paint.Join.ROUND);
+            routeEdge.setInfoWindow(null);
+            routeLine = new Polyline(mapView);
+            routeLine.getOutlinePaint().setColor(Color.parseColor("#1A73E8"));   // blue: where you have to go
+            routeLine.getOutlinePaint().setStrokeWidth(dp(7));
+            routeLine.getOutlinePaint().setStrokeCap(Paint.Cap.ROUND);
+            routeLine.getOutlinePaint().setStrokeJoin(Paint.Join.ROUND);
+            routeLine.setInfoWindow(null);
+            mapView.getOverlays().add(routeEdge);
+            mapView.getOverlays().add(routeLine);
             mapView.getOverlays().add(trailLine);
+            destMarker = new Marker(mapView);
+            destMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM);
+            destMarker.setInfoWindow(null);
+            destMarker.setIcon(new BitmapDrawable(getResources(), pinIcon()));
+            destMarker.setEnabled(false);
+            mapView.getOverlays().add(destMarker);
+            showRoute();
             carMarker = new Marker(mapView);
             carMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER);
             carMarker.setInfoWindow(null);
@@ -1893,6 +1916,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
         clp.setMargins(0, dp(70), dp(10), 0);
         mf.addView(ctl, clp);
+        routeBtn = mapButton(prefs.contains("destLat") ? "Route \u2713" : "Route", v -> routeDialog());
+        routeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        FrameLayout.LayoutParams rbl = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        rbl.setMargins(0, 0, 0, dp(26));
+        mf.addView(routeBtn, rbl);
 
         TextView credit = text("© OpenStreetMap contributors · USGS", 11, Color.parseColor("#444444"), false);
         credit.setBackgroundColor(Color.parseColor("#CCFFFFFF"));
@@ -2002,7 +2030,149 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             clusterMap.invalidate();
         }
     }
-    private Polyline trailLine;
+    private Polyline trailLine, routeLine, routeEdge;
+    private Marker destMarker;
+    private List<double[]> routePts = new ArrayList<>();
+    private long lastRouteFetch;
+    private boolean routing;
+
+    private Bitmap pinIcon() {
+        int w = dp(30), h = dp(42);
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint pt = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Path pp = new Path();
+        pp.moveTo(w / 2f, h);
+        pp.cubicTo(w * 0.1f, h * 0.55f, 0, h * 0.42f, 0, w / 2f);
+        pp.arcTo(new android.graphics.RectF(0, 0, w, w), 180, 180);
+        pp.cubicTo(w, h * 0.42f, w * 0.9f, h * 0.55f, w / 2f, h);
+        pp.close();
+        pt.setColor(Color.parseColor("#D93025"));
+        c.drawPath(pp, pt);
+        pt.setColor(Color.WHITE);
+        c.drawCircle(w / 2f, w / 2f, w * 0.18f, pt);
+        return b;
+    }
+
+    /** Puts the saved route and destination on the map. */
+    private void showRoute() {
+        if (routeLine == null) return;
+        List<GeoPoint> g = new ArrayList<>();
+        for (double[] p : routePts) g.add(new GeoPoint(p[0], p[1]));
+        routeLine.setPoints(g);
+        routeEdge.setPoints(new ArrayList<>(g));
+        boolean has = prefs.contains("destLat");
+        if (has) destMarker.setPosition(new GeoPoint((double) prefs.getFloat("destLat", 0), (double) prefs.getFloat("destLon", 0)));
+        destMarker.setEnabled(has);
+        if (routeBtn != null) routeBtn.setText(has ? "Route \u2713" : "Route");
+        mapView.invalidate();
+    }
+
+    private void fetchRoute(boolean zoomToFit) {
+        if (!prefs.contains("destLat") || Double.isNaN(lastLat) || routing) return;
+        routing = true;
+        lastRouteFetch = System.currentTimeMillis();
+        double dLat = prefs.getFloat("destLat", 0), dLon = prefs.getFloat("destLon", 0);
+        RouteFetcher.route(lastLat, lastLon, dLat, dLon, r -> {
+            routing = false;
+            if (r == null || r.points.isEmpty()) {
+                Toast.makeText(this, "Couldn't get a route right now", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            routePts = r.points;
+            routeInfo = (mph ? String.format(Locale.US, "%.1f mi", r.meters / 1609.34) : String.format(Locale.US, "%.1f km", r.meters / 1000))
+                    + " · " + Math.max(1, Math.round(r.seconds / 60)) + " min";
+            showRoute();
+            if (zoomToFit && mapView != null) {
+                double n = -90, so = 90, e = -180, w = 180;
+                for (double[] p : routePts) { n = Math.max(n, p[0]); so = Math.min(so, p[0]); e = Math.max(e, p[1]); w = Math.min(w, p[1]); }
+                final org.osmdroid.util.BoundingBox bb = new org.osmdroid.util.BoundingBox(n, e, so, w);
+                mapView.post(() -> { try { mapView.zoomToBoundingBox(bb.increaseByScale(1.3f), true); } catch (Exception ignored) { } });
+                Toast.makeText(this, routeInfo, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    private String routeInfo = "";
+
+    /** Meters from (lat,lon) to the nearest point of the route line. */
+    private double offRoute(double lat, double lon) {
+        double best = Double.MAX_VALUE;
+        double kx = Math.cos(Math.toRadians(lat)) * 111320, ky = 110540;
+        for (int i = 1; i < routePts.size(); i++) {
+            double[] a = routePts.get(i - 1), b = routePts.get(i);
+            double ax = (a[1] - lon) * kx, ay = (a[0] - lat) * ky, bx = (b[1] - lon) * kx, by = (b[0] - lat) * ky;
+            double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+            double t = l2 == 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2));
+            double px = ax + t * dx, py = ay + t * dy;
+            best = Math.min(best, Math.hypot(px, py));
+        }
+        return best;
+    }
+
+    /** Called on every position: arrive, or get a new route when you leave the line. */
+    private void checkRoute() {
+        if (!prefs.contains("destLat") || Double.isNaN(lastLat)) return;
+        float[] r = new float[1];
+        Location.distanceBetween(lastLat, lastLon, prefs.getFloat("destLat", 0), prefs.getFloat("destLon", 0), r);
+        if (r[0] < 40) {
+            clearRoute();
+            Toast.makeText(this, "You have arrived", Toast.LENGTH_LONG).show();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (routePts.isEmpty() ? now - lastRouteFetch > 15000 : (offRoute(lastLat, lastLon) > 70 && now - lastRouteFetch > 20000)) fetchRoute(false);
+    }
+
+    private void clearRoute() {
+        prefs.edit().remove("destLat").remove("destLon").remove("destName").apply();
+        routePts = new ArrayList<>();
+        routeInfo = "";
+        showRoute();
+    }
+
+    private Button routeBtn;
+
+    private void routeDialog() {
+        final android.widget.EditText in = new android.widget.EditText(this);
+        in.setHint("Address or place");
+        in.setSingleLine(true);
+        in.setText(prefs.getString("destName", ""));
+        in.selectAll();
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(in, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
+                .setTitle(prefs.contains("destLat") ? "Route: " + routeInfo : "Where to?")
+                .setView(box)
+                .setPositiveButton("Search", (d, w) -> {
+                    String q = in.getText().toString().trim();
+                    if (q.isEmpty()) return;
+                    Toast.makeText(this, "Searching…", Toast.LENGTH_SHORT).show();
+                    RouteFetcher.search(q, lastLat, lastLon, places -> {
+                        if (places.isEmpty()) {
+                            Toast.makeText(this, "Nothing found for \"" + q + "\"", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        String[] names = new String[places.size()];
+                        for (int i = 0; i < names.length; i++) names[i] = places.get(i).name;
+                        new android.app.AlertDialog.Builder(this).setTitle("Pick the place")
+                                .setItems(names, (d2, i) -> {
+                                    RouteFetcher.Place p = places.get(i);
+                                    prefs.edit().putFloat("destLat", (float) p.lat).putFloat("destLon", (float) p.lon)
+                                            .putString("destName", q).apply();
+                                    routePts = new ArrayList<>();
+                                    showRoute();
+                                    if (Double.isNaN(lastLat)) Toast.makeText(this, "Waiting for GPS to draw the route", Toast.LENGTH_LONG).show();
+                                    else fetchRoute(true);
+                                }).show();
+                    });
+                })
+                .setNegativeButton("Cancel", null);
+        if (prefs.contains("destLat")) b.setNeutralButton("Clear route", (d, w) -> clearRoute());
+        b.show();
+    }
+
     private final java.util.ArrayList<GeoPoint> trail = new java.util.ArrayList<>();
 
     private Button mapButton(String label, View.OnClickListener l) {
@@ -2172,13 +2342,14 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         if (mapView == null || carMarker == null) return;
         GeoPoint gp = new GeoPoint(l.getLatitude(), l.getLongitude());
         carMarker.setPosition(gp);
-        // blue trail of where you've driven
+        // yellow trail of where you've driven
         GeoPoint lastPt = trail.isEmpty() ? null : trail.get(trail.size() - 1);
         if (lastPt == null || lastPt.distanceToAsDouble(gp) > 8) {
             trail.add(gp);
             if (trail.size() > 3000) trail.remove(0);
             if (trailLine != null) trailLine.addPoint(gp);
         }
+        checkRoute();
         if (l.hasBearing() && l.getSpeed() > 2) {
             lastBearing = l.getBearing();
             lastMoveTime = System.currentTimeMillis();
@@ -2535,6 +2706,23 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     // ---------- GPS speed and speed limit ----------
 
+    /** Shows where you are on the maps without touching speed (rough position from Wi-Fi/cell). */
+    private void placeOnly(Location l) {
+        lastLat = l.getLatitude();
+        lastLon = l.getLongitude();
+        if (mapView != null && carMarker != null) {
+            GeoPoint gp = new GeoPoint(lastLat, lastLon);
+            carMarker.setPosition(gp);
+            mapView.getController().setCenter(gp);
+            mapView.invalidate();
+        }
+        if (clusterMap != null && clusterMarker != null) {
+            GeoPoint gp = new GeoPoint(lastLat, lastLon);
+            clusterMarker.setPosition(gp);
+            clusterMap.getController().setCenter(gp);
+        }
+    }
+
     private boolean hasLocation() {
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
@@ -2546,6 +2734,20 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         }
         try {
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500, 0, this);
+            try {
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000, 0, this);
+            } catch (Exception ignored) { }
+            if (Double.isNaN(lastLat)) {
+                Location best = null;
+                for (String pv : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER}) {
+                    try {
+                        Location k = lm.getLastKnownLocation(pv);
+                        if (k != null && (best == null || k.getTime() > best.getTime())) best = k;
+                    } catch (Exception ignored) { }
+                }
+                if (best != null) placeOnly(best);
+            }
         } catch (SecurityException | IllegalArgumentException e) {
             statusTv.setText("GPS not available on this phone");
         }
@@ -2569,6 +2771,11 @@ public class MainActivity extends Activity implements LocationListener, NavListe
 
     @Override
     public void onLocationChanged(Location l) {
+        if (!LocationManager.GPS_PROVIDER.equals(l.getProvider())) {
+            // Wi-Fi/cell position: only used to show where you are until GPS locks
+            if (lastFix == 0 || System.currentTimeMillis() - lastFix > 10000) placeOnly(l);
+            return;
+        }
         float ms;
         if (l.hasSpeed()) {
             ms = l.getSpeed();

@@ -10,8 +10,8 @@ android {
         applicationId 'com.jv.cx30console'
         minSdk 26
         targetSdk 34
-        versionCode 22
-        versionName '3.9'
+        versionCode 23
+        versionName '4.0'
     }
 
     // Fixed key so each new build installs over the old one.
