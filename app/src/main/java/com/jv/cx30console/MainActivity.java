@@ -27,6 +27,8 @@ import android.graphics.drawable.BitmapDrawable;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory;
+import org.osmdroid.tileprovider.tilesource.ITileSource;
+import org.osmdroid.tileprovider.tilesource.XYTileSource;
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.CustomZoomButtonsController;
 import org.osmdroid.views.MapView;
@@ -179,6 +181,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         nightMode = prefs.getInt("night", 0);
         style = prefs.getInt("style", prefs.getBoolean("easy", true) ? 2 : 0);
         headingUp = prefs.getBoolean("headingUp", true);
+        mapType = prefs.getInt("mapType", 1);
         easyRead = style == 2;
         try {
             org.osmdroid.config.Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE));
@@ -1030,16 +1033,12 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         FrameLayout mf = new FrameLayout(this);
         try {
             mapView = new MapView(this);
-            mapView.setTileSource(TileSourceFactory.MAPNIK);
+            applyMapType();
             mapView.setMultiTouchControls(true);
             mapView.getZoomController().setVisibility(CustomZoomButtonsController.Visibility.NEVER);
             mapView.getController().setZoom((double) prefs.getFloat("mapZoom", 17f));
             mapView.getController().setCenter(new GeoPoint(Double.isNaN(lastLat) ? 40.7128 : lastLat, Double.isNaN(lastLon) ? -74.006 : lastLon));
-            if (night) {
-                android.graphics.ColorMatrix inv = new android.graphics.ColorMatrix(new float[]{
-                        -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0});
-                mapView.getOverlayManager().getTilesOverlay().setColorFilter(new android.graphics.ColorMatrixColorFilter(inv));
-            }
+
             trailLine = new Polyline(mapView);
             trailLine.getOutlinePaint().setColor(night ? Color.parseColor("#6EA8FE") : Color.parseColor("#1F6FD1"));
             trailLine.getOutlinePaint().setStrokeWidth(dp(7));
@@ -1093,11 +1092,20 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         });
         viewBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         ctl.addView(viewBtn);
+        typeBtn = mapButton(MAP_TYPES[mapType], v -> {
+            mapType = (mapType + 1) % MAP_TYPES.length;
+            prefs.edit().putInt("mapType", mapType).apply();
+            typeBtn.setText(MAP_TYPES[mapType]);
+            applyMapType();
+            Toast.makeText(this, "Map: " + MAP_TYPES[mapType], Toast.LENGTH_SHORT).show();
+        });
+        typeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        ctl.addView(typeBtn);
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
         clp.setMargins(0, dp(70), dp(10), 0);
         mf.addView(ctl, clp);
 
-        TextView credit = text("© OpenStreetMap contributors", 11, Color.parseColor("#444444"), false);
+        TextView credit = text("© OpenStreetMap contributors · © CARTO · USGS", 11, Color.parseColor("#444444"), false);
         credit.setBackgroundColor(Color.parseColor("#CCFFFFFF"));
         credit.setPadding(dp(4), dp(1), dp(4), dp(1));
         mf.addView(credit, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END));
@@ -1107,7 +1115,43 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     }
 
     private boolean headingUp;
-    private Button viewBtn;
+    private Button viewBtn, typeBtn;
+    private int mapType;
+    private static final String[] MAP_TYPES = {"Standard", "Clean", "Dark", "Terrain", "Satellite"};
+
+    private static ITileSource tileSource(int type) {
+        switch (type) {
+            case 1:
+                return new XYTileSource("CartoVoyager", 1, 19, 256, ".png",
+                        new String[]{"https://a.basemaps.cartocdn.com/rastertiles/voyager/", "https://b.basemaps.cartocdn.com/rastertiles/voyager/", "https://c.basemaps.cartocdn.com/rastertiles/voyager/"},
+                        "© OpenStreetMap contributors © CARTO");
+            case 2:
+                return new XYTileSource("CartoDark", 1, 19, 256, ".png",
+                        new String[]{"https://a.basemaps.cartocdn.com/dark_all/", "https://b.basemaps.cartocdn.com/dark_all/", "https://c.basemaps.cartocdn.com/dark_all/"},
+                        "© OpenStreetMap contributors © CARTO");
+            case 3:
+                return TileSourceFactory.OpenTopo;
+            case 4:
+                return TileSourceFactory.USGS_SAT;
+            default:
+                return TileSourceFactory.MAPNIK;
+        }
+    }
+
+    /** Sets the chosen map type; Standard and Clean are dimmed at night. */
+    private void applyMapType() {
+        if (mapView == null) return;
+        mapView.setTileSource(tileSource(mapType));
+        boolean dim = night && (mapType == 0 || mapType == 1 || mapType == 3);
+        if (dim) {
+            android.graphics.ColorMatrix inv = new android.graphics.ColorMatrix(new float[]{
+                    -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0});
+            mapView.getOverlayManager().getTilesOverlay().setColorFilter(new android.graphics.ColorMatrixColorFilter(inv));
+        } else {
+            mapView.getOverlayManager().getTilesOverlay().setColorFilter(null);
+        }
+        mapView.invalidate();
+    }
     private Polyline trailLine;
     private final java.util.ArrayList<GeoPoint> trail = new java.util.ArrayList<>();
 
