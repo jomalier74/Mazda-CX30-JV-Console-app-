@@ -31,6 +31,7 @@ import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.CustomZoomButtonsController;
 import org.osmdroid.views.MapView;
 import org.osmdroid.views.overlay.Marker;
+import org.osmdroid.views.overlay.Polyline;
 import org.osmdroid.views.overlay.TilesOverlay;
 import android.os.Bundle;
 import android.os.Handler;
@@ -177,6 +178,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         hud = prefs.getBoolean("hud", false);
         nightMode = prefs.getInt("night", 0);
         style = prefs.getInt("style", prefs.getBoolean("easy", true) ? 2 : 0);
+        headingUp = prefs.getBoolean("headingUp", true);
         easyRead = style == 2;
         try {
             org.osmdroid.config.Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE));
@@ -1031,13 +1033,21 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             mapView.setTileSource(TileSourceFactory.MAPNIK);
             mapView.setMultiTouchControls(true);
             mapView.getZoomController().setVisibility(CustomZoomButtonsController.Visibility.NEVER);
-            mapView.getController().setZoom(17.0);
+            mapView.getController().setZoom((double) prefs.getFloat("mapZoom", 17f));
             mapView.getController().setCenter(new GeoPoint(Double.isNaN(lastLat) ? 40.7128 : lastLat, Double.isNaN(lastLon) ? -74.006 : lastLon));
             if (night) {
                 android.graphics.ColorMatrix inv = new android.graphics.ColorMatrix(new float[]{
                         -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0});
                 mapView.getOverlayManager().getTilesOverlay().setColorFilter(new android.graphics.ColorMatrixColorFilter(inv));
             }
+            trailLine = new Polyline(mapView);
+            trailLine.getOutlinePaint().setColor(night ? Color.parseColor("#6EA8FE") : Color.parseColor("#1F6FD1"));
+            trailLine.getOutlinePaint().setStrokeWidth(dp(7));
+            trailLine.getOutlinePaint().setStrokeCap(Paint.Cap.ROUND);
+            trailLine.getOutlinePaint().setStrokeJoin(Paint.Join.ROUND);
+            trailLine.setPoints(new java.util.ArrayList<>(trail));
+            trailLine.setInfoWindow(null);
+            mapView.getOverlays().add(trailLine);
             carMarker = new Marker(mapView);
             carMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER);
             carMarker.setInfoWindow(null);
@@ -1070,6 +1080,23 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
         blp.setMargins(dp(10), 0, 0, dp(10));
         mf.addView(speedBadge(true), blp);
+        // Zoom and view controls on the right side of the map
+        LinearLayout ctl = new LinearLayout(this);
+        ctl.setOrientation(LinearLayout.VERTICAL);
+        ctl.addView(mapButton("+", v -> zoomMap(1)));
+        ctl.addView(mapButton("−", v -> zoomMap(-1)));
+        viewBtn = mapButton(headingUp ? "Heading\nup" : "North\nup", v -> {
+            headingUp = !headingUp;
+            prefs.edit().putBoolean("headingUp", headingUp).apply();
+            viewBtn.setText(headingUp ? "Heading\nup" : "North\nup");
+            applyMapView();
+        });
+        viewBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        ctl.addView(viewBtn);
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
+        clp.setMargins(0, dp(70), dp(10), 0);
+        mf.addView(ctl, clp);
+
         TextView credit = text("© OpenStreetMap contributors", 11, Color.parseColor("#444444"), false);
         credit.setBackgroundColor(Color.parseColor("#CCFFFFFF"));
         credit.setPadding(dp(4), dp(1), dp(4), dp(1));
@@ -1077,6 +1104,48 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         mapSplit.addView(mf, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
         pages.addView(mapSplit, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         return mapSplit;
+    }
+
+    private boolean headingUp;
+    private Button viewBtn;
+    private Polyline trailLine;
+    private final java.util.ArrayList<GeoPoint> trail = new java.util.ArrayList<>();
+
+    private Button mapButton(String label, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        b.setTextColor(cInk);
+        b.setTag("bold");
+        styleText(b, true);
+        b.setPadding(0, 0, 0, 0);
+        b.setBackground(cardBg(cCard, 16));
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(64), dp(60));
+        lp.setMargins(0, dp(4), 0, dp(4));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void zoomMap(int step) {
+        if (mapView == null) return;
+        double z = Math.max(4, Math.min(19, mapView.getZoomLevelDouble() + step));
+        mapView.getController().zoomTo(z);
+        prefs.edit().putFloat("mapZoom", (float) z).apply();
+    }
+
+    /** North up, or heading up (the map turns so the road ahead points up). */
+    private void applyMapView() {
+        if (mapView == null || carMarker == null) return;
+        if (headingUp) {
+            mapView.setMapOrientation(-lastBearing);
+            carMarker.setIcon(new BitmapDrawable(getResources(), carIcon(0)));
+        } else {
+            mapView.setMapOrientation(0);
+            carMarker.setIcon(new BitmapDrawable(getResources(), carIcon(lastBearing)));
+        }
+        mapView.invalidate();
     }
 
     /** Blue dot with a white arrow pointing the way you drive. */
@@ -1154,8 +1223,15 @@ public class MainActivity extends Activity implements LocationListener, NavListe
         if (mapView == null || carMarker == null) return;
         GeoPoint gp = new GeoPoint(l.getLatitude(), l.getLongitude());
         carMarker.setPosition(gp);
+        // blue trail of where you've driven
+        GeoPoint lastPt = trail.isEmpty() ? null : trail.get(trail.size() - 1);
+        if (lastPt == null || lastPt.distanceToAsDouble(gp) > 8) {
+            trail.add(gp);
+            if (trail.size() > 3000) trail.remove(0);
+            if (trailLine != null) trailLine.addPoint(gp);
+        }
         if (l.hasBearing() && l.getSpeed() > 2) lastBearing = l.getBearing();
-        carMarker.setIcon(new BitmapDrawable(getResources(), carIcon(lastBearing)));
+        applyMapView();
         if (page == 2) mapView.getController().animateTo(gp);
         else mapView.getController().setCenter(gp);
         mapView.invalidate();
