@@ -1497,7 +1497,7 @@ public class MainActivity extends Activity implements LocationListener, NavListe
     private final AlertsFetcher alerts = new AlertsFetcher();
     private LinearLayout alertBig, alertList;
     private TextView alertTitle, alertSub, alertDist;
-    private final java.util.HashSet<Long> alerted = new java.util.HashSet<>();
+    private final java.util.HashSet<Long> alertedIds = new java.util.HashSet<>();
     private static final String[] ALERT_KEYS = {"alSpeed", "alRed", "alSchool", "alRail"};
 
     private boolean[] alertEnabled() {
@@ -1609,8 +1609,8 @@ public class MainActivity extends Activity implements LocationListener, NavListe
             alertTitle.setText(AlertsFetcher.title(near.type));
             alertSub.setText((near.name.isEmpty() ? "" : near.name + " · ") + near.detail);
             alertDist.setText(distText(near.dist));
-            if (near.dist < 160 && !alerted.contains(near.id)) {
-                alerted.add(near.id);
+            if (near.dist < 160 && !alertedIds.contains(near.id)) {
+                alertedIds.add(near.id);
                 beep(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 400);
                 say(AlertsFetcher.title(near.type) + " ahead");
             }
